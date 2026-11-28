@@ -1,0 +1,6 @@
+{
+  "name": "Flight-80 Monitor",
+  "description": "Native Android (Kotlin + Jetpack Compose + Media3 RTSP) project for connecting to an Imou IP camera over local Wi-Fi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
