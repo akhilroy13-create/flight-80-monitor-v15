@@ -74,6 +74,7 @@ fun MonitoringDashboardScreen(
     onOpenCalibration: () -> Unit,
     onOpenConnect: () -> Unit,
     onAcknowledgeFluidAlert: () -> Unit,
+    onSilenceLocalAlarm: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -82,6 +83,45 @@ fun MonitoringDashboardScreen(
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        if (uiState.localAlarmActive) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = Flight80Colors.ErrorContainer,
+                border = BorderStroke(1.5.dp, Flight80Colors.Error),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Local Tablet Alarm Active (${uiState.localAlarmPriority?.label ?: "Alert"})",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color(0xFFFECACA),
+                        )
+                        Text(
+                            text = "Check the baby and Flight-80 display. Remote phone acknowledgements never silence this tablet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFFFCA5A5),
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Button(
+                        onClick = onSilenceLocalAlarm,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Flight80Colors.Error,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        Text("Silence")
+                    }
+                }
+            }
+        }
         // 1. Live camera feed with optional tracking & ROI overlay
         Card(
             modifier = Modifier.fillMaxWidth(),

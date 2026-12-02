@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.SettingsInputAntenna
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Visibility
@@ -57,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -91,18 +93,34 @@ import com.flight80.monitor.rtsp.CameraStream
 import com.flight80.monitor.rtsp.RtspConfig
 import com.flight80.monitor.ui.calibration.CalibrationScreen
 import com.flight80.monitor.ui.dashboard.MonitoringDashboardScreen
+import com.flight80.monitor.ui.family.FamilyHubScreen
+import com.flight80.monitor.ui.family.FamilyUiState
+import com.flight80.monitor.ui.family.FamilyViewModel
 import com.flight80.monitor.ui.theme.Flight80Colors
 
 @Composable
 fun ConnectCameraRoute(
+    deepLinkEventId: String? = null,
+    onConsumeDeepLink: () -> Unit = {},
     viewModel: ConnectCameraViewModel = viewModel(),
+    familyViewModel: FamilyViewModel = viewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val familyUiState by familyViewModel.uiState.collectAsStateWithLifecycle()
     val player by viewModel.player.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    LaunchedEffect(deepLinkEventId) {
+        if (!deepLinkEventId.isNullOrBlank()) {
+            viewModel.selectTab(MonitorTab.FAMILY)
+            familyViewModel.openAlertDetails(deepLinkEventId)
+            onConsumeDeepLink()
+        }
+    }
+
     LifecycleEventEffect(Lifecycle.Event.ON_START) {
         viewModel.onStart()
+        familyViewModel.onStart()
     }
 
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
@@ -112,6 +130,8 @@ fun ConnectCameraRoute(
 
     Flight80ShellScreen(
         uiState = uiState,
+        familyUiState = familyUiState,
+        familyViewModel = familyViewModel,
         player = player,
         onSelectTab = viewModel::selectTab,
         onAttachPlayerView = viewModel::attachPlayerView,
@@ -130,6 +150,7 @@ fun ConnectCameraRoute(
         onResetCalibrationDraft = viewModel::resetCalibrationDraft,
         onToggleDashboardOverlay = viewModel::toggleDashboardOverlay,
         onAcknowledgeFluidAlert = viewModel::acknowledgeFluidAlert,
+        onSilenceLocalAlarm = viewModel::silenceLocalAlarm,
     )
 }
 
@@ -137,6 +158,8 @@ fun ConnectCameraRoute(
 @Composable
 fun Flight80ShellScreen(
     uiState: CameraUiState,
+    familyUiState: FamilyUiState,
+    familyViewModel: FamilyViewModel,
     player: ExoPlayer?,
     onSelectTab: (MonitorTab) -> Unit,
     onAttachPlayerView: (PlayerView?) -> Unit,
@@ -155,6 +178,7 @@ fun Flight80ShellScreen(
     onResetCalibrationDraft: () -> Unit,
     onToggleDashboardOverlay: () -> Unit,
     onAcknowledgeFluidAlert: () -> Unit,
+    onSilenceLocalAlarm: () -> Unit,
 ) {
     Scaffold(
         containerColor = Flight80Colors.Background,
@@ -175,6 +199,7 @@ fun Flight80ShellScreen(
                                 MonitorTab.CONNECT -> "Connect Camera • Local Wi-Fi RTSP"
                                 MonitorTab.CALIBRATE -> "Camera Calibration • Baby & Flight-80 Regions"
                                 MonitorTab.DASHBOARD -> "Live Monitor • On-Device Visual Assistance"
+                                MonitorTab.FAMILY -> "Family Alerts • Firebase Sync & Parent Pairing"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Flight80Colors.TextMuted,
@@ -199,6 +224,7 @@ fun Flight80ShellScreen(
                         MonitorTab.CONNECT -> Icons.Outlined.SettingsInputAntenna
                         MonitorTab.CALIBRATE -> Icons.Outlined.CropFree
                         MonitorTab.DASHBOARD -> Icons.Outlined.Dashboard
+                        MonitorTab.FAMILY -> Icons.Outlined.Notifications
                     }
                     NavigationBarItem(
                         selected = uiState.activeTab == tab,
@@ -260,6 +286,12 @@ fun Flight80ShellScreen(
                     onOpenCalibration = { onSelectTab(MonitorTab.CALIBRATE) },
                     onOpenConnect = { onSelectTab(MonitorTab.CONNECT) },
                     onAcknowledgeFluidAlert = onAcknowledgeFluidAlert,
+                    onSilenceLocalAlarm = onSilenceLocalAlarm,
+                )
+
+                MonitorTab.FAMILY -> FamilyHubScreen(
+                    uiState = familyUiState,
+                    viewModel = familyViewModel,
                 )
             }
         }

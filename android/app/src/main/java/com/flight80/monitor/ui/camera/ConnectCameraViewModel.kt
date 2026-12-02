@@ -16,11 +16,18 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
+import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertManager
+import com.flight80.monitor.alerts.LocalTabletAlarmController
+import com.flight80.monitor.alerts.SharedAlertRecord
+import com.flight80.monitor.auth.DeviceRole
+import com.flight80.monitor.auth.FamilyPreferencesSnapshot
 import com.flight80.monitor.calibration.CalibrationConfig
 import com.flight80.monitor.calibration.CalibrationStore
 import com.flight80.monitor.calibration.CalibrationTarget
 import com.flight80.monitor.calibration.DataStoreCalibrationRepository
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.data.remote.FirebaseFamilyRepository
 import com.flight80.monitor.events.MonitoringEventLogger
 import com.flight80.monitor.events.MonitoringEventType
 import com.flight80.monitor.rtsp.CameraStream
@@ -28,14 +35,18 @@ import com.flight80.monitor.rtsp.RtspConfig
 import com.flight80.monitor.rtsp.RtspErrorMapper
 import com.flight80.monitor.rtsp.RtspUrlBuilder
 import com.flight80.monitor.rtsp.RtspValidationResult
+import com.flight80.monitor.sync.AlertSyncScheduler
+import com.flight80.monitor.sync.HeartbeatWorker
 import com.flight80.monitor.vision.FrameCaptureHelper
 import com.flight80.monitor.vision.MonitoringPipelineCoordinator
+import com.flight80.monitor.vision.ocr.OcrValidationStatus
 import com.flight80.monitor.vision.tracking.TrackingStatus
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -46,6 +57,10 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     private val frameCaptureHelper = FrameCaptureHelper()
     private val pipelineCoordinator = MonitoringPipelineCoordinator()
     private val eventLogger = MonitoringEventLogger()
+
+    private val familyRepo = FirebaseFamilyRepository.getInstance(application)
+    private val alertManager = AlertManager()
+    private val localAlarmController = LocalTabletAlarmController(application)
 
     private val _uiState = MutableStateFlow(CameraUiState())
     val uiState: StateFlow<CameraUiState> = _uiState.asStateFlow()
@@ -58,6 +73,8 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     private var monitoringJob: Job? = null
     private var hasEditedDraftCalibration = false
     private var lastTrackingWarningRecorded: String? = null
+    private var latestFamilyPrefs = FamilyPreferencesSnapshot()
+    private var lastValidOcrTimestampMs: Long = 0L
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -86,17 +103,28 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                         )
                     }
                     evaluateMonitoringLoop()
+                    publishTabletHeartbeat("MONITORING_READY", "CONNECTED")
                 }
 
                 Player.STATE_ENDED -> {
+                    val wasStreaming = hasRenderedFrameInSession
                     shouldResumeOnForeground = false
                     stopMonitoringLoop("Camera closed the RTSP stream")
                     releasePlayerInternal()
+                    val now = System.currentTimeMillis()
                     val events = eventLogger.record(
                         type = MonitoringEventType.CAMERA_STATUS,
                         message = "Camera closed the RTSP stream.",
-                        timestampMs = System.currentTimeMillis(),
+                        timestampMs = now,
                     )
+                    if (wasStreaming) {
+                        emitSystemAlert(
+                            category = AlertCategory.CAMERA_DISCONNECTED,
+                            description = "Camera closed the active RTSP stream. Check camera power and Wi-Fi.",
+                            nowMs = now,
+                        )
+                    }
+                    publishTabletHeartbeat("CAMERA_DISCONNECTED", "ENDED")
                     _uiState.update { state ->
                         state.copy(
                             status = ConnectionStatus.ERROR,
@@ -127,6 +155,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                 )
             }
             evaluateMonitoringLoop()
+            publishTabletHeartbeat("MONITORING_ACTIVE", "CONNECTED")
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -141,15 +170,25 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val wasStreaming = hasRenderedFrameInSession
             shouldResumeOnForeground = false
             val friendlyMessage = RtspErrorMapper.map(error)
             stopMonitoringLoop("Connection error")
             releasePlayerInternal()
+            val now = System.currentTimeMillis()
             val events = eventLogger.record(
                 type = MonitoringEventType.CAMERA_STATUS,
                 message = friendlyMessage,
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = now,
             )
+            if (wasStreaming) {
+                emitSystemAlert(
+                    category = AlertCategory.CAMERA_DISCONNECTED,
+                    description = friendlyMessage,
+                    nowMs = now,
+                )
+            }
+            publishTabletHeartbeat("CAMERA_ERROR", "ERROR")
             _uiState.update { state ->
                 state.copy(
                     status = ConnectionStatus.ERROR,
@@ -164,6 +203,32 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         viewModelScope.launch {
+            familyRepo.preferencesStore.getOrCreateDeviceId()
+        }
+
+        viewModelScope.launch {
+            familyRepo.preferencesStore.preferencesFlow.collect { prefs ->
+                latestFamilyPrefs = prefs
+                _uiState.update { it.copy(pendingSyncCount = familyRepo.localQueue.pendingCount()) }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(
+                localAlarmController.isAlarmActive,
+                localAlarmController.activeAlarmPriority,
+            ) { active, priority -> active to priority }
+                .collect { (active, priority) ->
+                    _uiState.update {
+                        it.copy(
+                            localAlarmActive = active,
+                            localAlarmPriority = priority,
+                        )
+                    }
+                }
+        }
+
+        viewModelScope.launch {
             calibrationStore.calibrationFlow.collect { saved ->
                 val trackingSnapshot = pipelineCoordinator.configureCalibration(saved)
                 _uiState.update { state ->
@@ -176,6 +241,10 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                 evaluateMonitoringLoop()
             }
         }
+    }
+
+    fun silenceLocalAlarm() {
+        localAlarmController.silenceLocalAlarm()
     }
 
     fun selectTab(tab: MonitorTab) {
@@ -468,50 +537,158 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         if (monitoringJob?.isActive == true) return
 
         monitoringJob = viewModelScope.launch {
+            var loopCounter = 0L
             while (isActive) {
+                loopCounter++
                 val frame = frameCaptureHelper.captureFrame(maxWidth = 960)
                 if (frame != null) {
                     val now = System.currentTimeMillis()
-                    val update = pipelineCoordinator.processFrame(frame, now)
+                    try {
+                        val update = pipelineCoordinator.processFrame(frame, now)
 
-                    var updatedEvents = eventLogger.snapshot()
-                    if (update.fluidResult.possibleFluidDetected && update.fluidResult.noticeText != null) {
-                        updatedEvents = eventLogger.record(
-                            type = MonitoringEventType.POSSIBLE_FLUID,
-                            message = update.fluidResult.noticeText,
-                            timestampMs = now,
-                        )
-                    }
+                        if (update.ocr.spo2.validationStatus == OcrValidationStatus.VALIDATED ||
+                            update.ocr.pulse.validationStatus == OcrValidationStatus.VALIDATED
+                        ) {
+                            lastValidOcrTimestampMs = now
+                        }
 
-                    val warningMessage = update.tracking.recalibrationWarningMessage
-                    if (warningMessage != null) {
-                        if (warningMessage != lastTrackingWarningRecorded) {
-                            lastTrackingWarningRecorded = warningMessage
+                        var updatedEvents = eventLogger.snapshot()
+                        if (update.fluidResult.possibleFluidDetected && update.fluidResult.noticeText != null) {
                             updatedEvents = eventLogger.record(
-                                type = MonitoringEventType.TRACKING_WARNING,
-                                message = warningMessage,
+                                type = MonitoringEventType.POSSIBLE_FLUID,
+                                message = update.fluidResult.noticeText,
                                 timestampMs = now,
                             )
                         }
-                    } else if (
-                        update.tracking.baby.status == TrackingStatus.LOCKED &&
-                        update.tracking.oximeter.status == TrackingStatus.LOCKED
-                    ) {
-                        lastTrackingWarningRecorded = null
-                    }
 
-                    _uiState.update { current ->
-                        current.copy(
-                            tracking = update.tracking,
-                            ocr = update.ocr,
-                            fluidMonitoringBaselineReady = update.fluidResult.isBaselineReady,
-                            activeFluidAlertMessage = update.fluidResult.noticeText ?: current.activeFluidAlertMessage,
-                            eventHistory = updatedEvents,
+                        val warningMessage = update.tracking.recalibrationWarningMessage
+                        if (warningMessage != null) {
+                            if (warningMessage != lastTrackingWarningRecorded) {
+                                lastTrackingWarningRecorded = warningMessage
+                                updatedEvents = eventLogger.record(
+                                    type = MonitoringEventType.TRACKING_WARNING,
+                                    message = warningMessage,
+                                    timestampMs = now,
+                                )
+                            }
+                        } else if (
+                            update.tracking.baby.status == TrackingStatus.LOCKED &&
+                            update.tracking.oximeter.status == TrackingStatus.LOCKED
+                        ) {
+                            lastTrackingWarningRecorded = null
+                        }
+
+                        val prefs = latestFamilyPrefs
+                        val evalResult = alertManager.evaluateOcrAndFluid(
+                            familyId = prefs.activeFamilyId.ifBlank { "local-only" },
+                            deviceId = prefs.deviceId.ifBlank { "local-tablet" },
+                            deviceOwnerUid = familyRepo.currentSessionOrNull()?.uid ?: "local-user",
+                            ocrSnapshot = update.ocr,
+                            trackingSnapshot = update.tracking,
+                            fluidResult = update.fluidResult,
+                            thresholds = prefs.thresholds,
+                            nowEpochMs = now,
+                            lastValidOcrTimestampMs = lastValidOcrTimestampMs,
+                        )
+                        handleGeneratedAlerts(evalResult.generatedAlerts, evalResult.highestPriority)
+
+                        if (loopCounter % 70L == 0L) {
+                            publishTabletHeartbeat("MONITORING_ACTIVE", "CONNECTED")
+                        }
+
+                        _uiState.update { current ->
+                            current.copy(
+                                tracking = update.tracking,
+                                ocr = update.ocr,
+                                fluidMonitoringBaselineReady = update.fluidResult.isBaselineReady,
+                                activeFluidAlertMessage = update.fluidResult.noticeText ?: current.activeFluidAlertMessage,
+                                eventHistory = updatedEvents,
+                                pendingSyncCount = familyRepo.localQueue.pendingCount(),
+                            )
+                        }
+                    } catch (err: Exception) {
+                        emitSystemAlert(
+                            category = AlertCategory.MONITORING_PROCESSING_FAILURE,
+                            description = "On-device vision/OCR pipeline error: ${err.message ?: "unexpected failure"}",
+                            nowMs = now,
                         )
                     }
                 }
                 delay(MONITOR_POLL_INTERVAL_MS)
             }
+        }
+    }
+
+    private fun handleGeneratedAlerts(
+        alerts: List<SharedAlertRecord>,
+        highestPriority: com.flight80.monitor.alerts.AlertPriority?,
+    ) {
+        if (alerts.isEmpty()) return
+        val prefs = latestFamilyPrefs
+
+        // Local tablet alarm always operates independently of internet or Firebase pairing
+        if (highestPriority != null) {
+            localAlarmController.triggerAlarm(
+                priority = highestPriority,
+                soundEnabled = prefs.thresholds.soundEnabled,
+                vibrationEnabled = prefs.thresholds.vibrationEnabled,
+            )
+        }
+
+        // Persist and schedule cloud/push sync only when configured as Monitoring Tablet in a family
+        val canSyncToFamily = prefs.deviceRole == DeviceRole.MONITOR_TABLET &&
+            prefs.activeFamilyId.isNotBlank() &&
+            familyRepo.currentSessionOrNull() != null
+
+        if (canSyncToFamily) {
+            var enqueuedAny = false
+            alerts.forEach { alert ->
+                if (familyRepo.localQueue.enqueueIfAbsent(alert)) {
+                    enqueuedAny = true
+                }
+            }
+            if (enqueuedAny || familyRepo.localQueue.pendingCount() > 0) {
+                AlertSyncScheduler.enqueueImmediateSync(getApplication())
+            }
+        }
+    }
+
+    private fun emitSystemAlert(
+        category: AlertCategory,
+        description: String,
+        nowMs: Long,
+    ) {
+        val prefs = latestFamilyPrefs
+        val record = alertManager.recordSystemAlert(
+            category = category,
+            description = description,
+            familyId = prefs.activeFamilyId.ifBlank { "local-only" },
+            deviceId = prefs.deviceId.ifBlank { "local-tablet" },
+            deviceOwnerUid = familyRepo.currentSessionOrNull()?.uid ?: "local-user",
+            nowEpochMs = nowMs,
+        ) ?: return
+        handleGeneratedAlerts(listOf(record), record.priority)
+        _uiState.update { it.copy(pendingSyncCount = familyRepo.localQueue.pendingCount()) }
+    }
+
+    private fun publishTabletHeartbeat(monitoringStatus: String, cameraState: String) {
+        val prefs = latestFamilyPrefs
+        if (prefs.deviceRole != DeviceRole.MONITOR_TABLET || prefs.activeFamilyId.isBlank()) {
+            return
+        }
+        viewModelScope.launch {
+            val appCtx = getApplication<Application>()
+            val version = runCatching {
+                appCtx.packageManager.getPackageInfo(appCtx.packageName, 0).versionName ?: "0.1.0"
+            }.getOrDefault("0.1.0")
+            familyRepo.writeHeartbeat(
+                monitoringStatus = monitoringStatus,
+                cameraConnectionState = cameraState,
+                lastValidOcrTimestampMs = lastValidOcrTimestampMs,
+                pendingSyncCount = familyRepo.localQueue.pendingCount(),
+                connectivityStatus = HeartbeatWorker.currentConnectivityLabel(appCtx),
+                appVersion = version,
+            )
         }
     }
 
@@ -552,6 +729,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         shouldResumeOnForeground = false
         monitoringJob?.cancel()
         monitoringJob = null
+        localAlarmController.silenceLocalAlarm()
         releasePlayerInternal()
         frameCaptureHelper.release()
         pipelineCoordinator.close()

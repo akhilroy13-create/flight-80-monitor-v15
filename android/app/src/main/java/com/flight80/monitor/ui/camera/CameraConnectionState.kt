@@ -1,5 +1,6 @@
 package com.flight80.monitor.ui.camera
 
+import com.flight80.monitor.alerts.AlertPriority
 import com.flight80.monitor.calibration.CalibrationConfig
 import com.flight80.monitor.calibration.CalibrationTarget
 import com.flight80.monitor.events.MonitoringEvent
@@ -13,6 +14,7 @@ enum class MonitorTab(val label: String) {
     CONNECT("Connect"),
     CALIBRATE("Calibrate"),
     DASHBOARD("Dashboard"),
+    FAMILY("Family"),
 }
 
 enum class ConnectionStatus(val label: String) {
@@ -45,6 +47,9 @@ data class CameraUiState(
     val activeFluidAlertMessage: String? = null,
     val fluidMonitoringBaselineReady: Boolean = false,
     val eventHistory: List<MonitoringEvent> = emptyList(),
+    val localAlarmActive: Boolean = false,
+    val localAlarmPriority: AlertPriority? = null,
+    val pendingSyncCount: Int = 0,
 ) {
     val isConnectingOrConnected: Boolean
         get() = status == ConnectionStatus.CONNECTING ||
