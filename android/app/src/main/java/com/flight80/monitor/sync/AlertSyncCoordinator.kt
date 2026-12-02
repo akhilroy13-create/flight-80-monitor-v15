@@ -25,7 +25,7 @@ class PermanentRelayConfigException(
     message: String,
 ) : IllegalStateException(message)
 
-sealed interface CloudAlertTransport {
+interface CloudAlertTransport {
     suspend fun upsertAlert(record: SharedAlertRecord): Result<Unit>
     suspend fun dispatchPushNotification(record: SharedAlertRecord): Result<RelaySendAlertOutcome>
 }
