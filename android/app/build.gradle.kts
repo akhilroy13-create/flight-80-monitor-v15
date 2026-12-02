@@ -2,6 +2,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
+    alias(libs.plugins.google.services)
 }
 
 android {
@@ -78,6 +79,12 @@ dependencies {
     // On-device Google ML Kit (bundled models, no cloud upload)
     implementation(libs.mlkit.text.recognition)
     implementation(libs.mlkit.face.detection)
+
+    // Firebase (BoM 35.2.0 — Authentication, Realtime Database, Cloud Messaging; no Analytics)
+    implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.auth)
+    implementation(libs.firebase.database)
+    implementation(libs.firebase.messaging)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

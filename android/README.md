@@ -22,10 +22,16 @@ Native Android application built with **Kotlin**, **Jetpack Compose**, and **And
   - On **Android 16 (API 36)** devices where the optional *Local Network Protection* developer setting is manually enabled, ensure local network access is permitted for the app.
   - Supplementary visual assistance only — not a medical device or replacement for direct supervision. Always keep prescribed clinical monitoring and the Flight-80 oximeter's own alarms active.
 
+## Firebase Setup (Before Building)
+- Configured with **Google Services Gradle Plugin `4.6.0`** and **Firebase BoM `35.2.0`** (`firebase-auth`, `firebase-database`, `firebase-messaging`; no Analytics).
+- Place your genuine Firebase configuration file at **`android/app/google-services.json`** (matching application ID `com.flight80.monitor`) before syncing or building with Gradle / GitHub Actions.
+- `Flight80Application` initializes Firebase safely at startup (`FirebaseBootstrap`) with Realtime Database offline persistence enabled; local camera monitoring, OCR, and tablet alerts continue working without internet connectivity.
+
 ## Build & Install on a Physical Phone
 
 ### Option 1 — Android Studio (Recommended)
-1. Open the `/android` directory in **Android Studio** (Meerkat / Narwhal or newer with JDK 17 and Android SDK 36 installed).
+1. Place your genuine `google-services.json` in `android/app/google-services.json`.
+2. Open the `/android` directory in **Android Studio** (Meerkat / Narwhal or newer with JDK 17 and Android SDK 36 installed).
 2. Let Gradle sync (`gradle-wrapper.properties` targets Gradle `8.12` and AGP `8.9.2`).
 3. Enable **USB Debugging** (or **Wireless Debugging**) on your physical Android phone.
 4. Select your phone in the device dropdown and click **Run (`Shift+F10`)**.
