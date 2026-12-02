@@ -179,7 +179,7 @@ class RegionGeometryAndRotationTest {
 
         // 2. Center inside, but rotated corner protrudes past left edge (x < 0)
         val rotatedProtruding = NormalizedRegion(
-            regionId = CalibrationTarget.PULSE.regionId,
+            regionId = CalibrationTarget.SPO2.regionId,
             centerX = 0.05f,
             centerY = 0.50f,
             width = 0.08f,
