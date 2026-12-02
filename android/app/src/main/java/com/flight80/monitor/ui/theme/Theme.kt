@@ -25,6 +25,10 @@ object Flight80Colors {
     val ErrorContainer = Color(0xFF2B1216)
     val ErrorBorder = Color(0xFF7F1D1D)
     val VideoSurface = Color(0xFF05070A)
+    val RegionBaby = Color(0xFF22C55E)      // Green
+    val RegionOximeter = Color(0xFFF97316)  // Orange
+    val RegionSpo2 = Color(0xFF06B6D4)      // Cyan
+    val RegionPulse = Color(0xFF3B82F6)     // Blue
 }
 
 private val Flight80DarkColorScheme = darkColorScheme(

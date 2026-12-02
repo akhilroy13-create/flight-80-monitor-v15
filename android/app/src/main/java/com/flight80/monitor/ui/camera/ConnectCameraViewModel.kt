@@ -26,7 +26,10 @@ import com.flight80.monitor.calibration.CalibrationConfig
 import com.flight80.monitor.calibration.CalibrationStore
 import com.flight80.monitor.calibration.CalibrationTarget
 import com.flight80.monitor.calibration.DataStoreCalibrationRepository
+import com.flight80.monitor.calibration.DisplayLayoutMode
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
+import com.flight80.monitor.calibration.RegionGeometry
 import com.flight80.monitor.data.remote.FirebaseFamilyRepository
 import com.flight80.monitor.events.MonitoringEventLogger
 import com.flight80.monitor.events.MonitoringEventType
@@ -302,31 +305,122 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun selectCalibrationTarget(target: CalibrationTarget) {
-        _uiState.update { it.copy(activeCalibrationTarget = target) }
+        _uiState.update { state ->
+            val updatedVisible = state.visibleCalibrationRegions + target
+            state.copy(
+                activeCalibrationTarget = target,
+                visibleCalibrationRegions = updatedVisible,
+            )
+        }
     }
 
-    fun updateDraftRegion(target: CalibrationTarget, rect: NormalizedRect) {
-        hasEditedDraftCalibration = true
-        val clamped = rect.clamped()
+    fun toggleCalibrationRegionVisibility(target: CalibrationTarget) {
         _uiState.update { state ->
-            val updatedDraft = when (target) {
-                CalibrationTarget.BABY -> state.draftCalibration.copy(babyRegion = clamped)
-                CalibrationTarget.OXIMETER -> state.draftCalibration.copy(oximeterRegion = clamped)
+            val currentlyVisible = target in state.visibleCalibrationRegions
+            val nextVisible = if (currentlyVisible) {
+                state.visibleCalibrationRegions - target
+            } else {
+                state.visibleCalibrationRegions + target
             }
+            state.copy(visibleCalibrationRegions = nextVisible)
+        }
+    }
+
+    fun updateDraftRegion(target: CalibrationTarget, region: NormalizedRegion) {
+        hasEditedDraftCalibration = true
+        val aspect = _uiState.value.videoAspectRatio
+        val clamped = region.clamped(aspectRatio = aspect)
+        _uiState.update { state ->
+            var updatedDraft = state.draftCalibration.withRegion(target, clamped)
+            if (target == CalibrationTarget.SPO2 || target == CalibrationTarget.PULSE) {
+                updatedDraft = updatedDraft.copy(
+                    displayLayoutMode = CalibrationConfig.inferLayoutMode(updatedDraft.spo2, updatedDraft.pulse),
+                )
+            }
+            val check = validateAgainstPreviewFrame(updatedDraft, state)
             state.copy(
                 draftCalibration = updatedDraft,
                 calibrationSavedBanner = false,
+                calibrationValidationError = check,
+            )
+        }
+    }
+
+    fun updateDraftRegion(target: CalibrationTarget, rect: NormalizedRect) {
+        val currentRot = _uiState.value.draftCalibration.regionFor(target).rotationDegrees
+        updateDraftRegion(
+            target = target,
+            region = NormalizedRegion.fromRect(target.regionId, rect, currentRot),
+        )
+    }
+
+    fun setDraftRegionRotation(target: CalibrationTarget, degrees: Float) {
+        val current = _uiState.value.draftCalibration.regionFor(target)
+        val aspect = _uiState.value.videoAspectRatio
+        val rotated = current.withRotation(
+            degrees = degrees,
+            clampToFrame = true,
+            aspectRatio = aspect,
+        )
+        updateDraftRegion(target, rotated)
+    }
+
+    fun adjustDraftRegionRotation(target: CalibrationTarget, deltaDegrees: Float) {
+        val current = _uiState.value.draftCalibration.regionFor(target)
+        setDraftRegionRotation(target, current.rotationDegrees + deltaDegrees)
+    }
+
+    fun selectDisplayLayoutMode(mode: DisplayLayoutMode) {
+        hasEditedDraftCalibration = true
+        _uiState.update { state ->
+            val arranged = state.draftCalibration.withLayoutOrientation(
+                mode = mode,
+                aspectRatio = state.videoAspectRatio,
+            )
+            state.copy(
+                draftCalibration = arranged,
+                visibleCalibrationRegions = state.visibleCalibrationRegions + CalibrationTarget.SPO2 + CalibrationTarget.PULSE,
+                calibrationSavedBanner = false,
+                calibrationValidationError = validateAgainstPreviewFrame(arranged, state),
+            )
+        }
+    }
+
+    fun resetDraftRegion(target: CalibrationTarget) {
+        hasEditedDraftCalibration = true
+        _uiState.update { state ->
+            val resetDraft = state.draftCalibration.resetRegion(
+                target = target,
+                aspectRatio = state.videoAspectRatio,
+            )
+            state.copy(
+                draftCalibration = resetDraft,
+                visibleCalibrationRegions = state.visibleCalibrationRegions + target,
+                calibrationSavedBanner = false,
+                calibrationValidationError = validateAgainstPreviewFrame(resetDraft, state),
             )
         }
     }
 
     fun saveCalibration() {
-        val draft = _uiState.value.draftCalibration
+        val currentState = _uiState.value
+        val draft = currentState.draftCalibration
             .copy(
                 isCalibrated = true,
                 updatedAtEpochMs = System.currentTimeMillis(),
             )
-            .normalized()
+            .normalized(aspectRatio = currentState.videoAspectRatio)
+
+        val validationError = validateAgainstPreviewFrame(draft, currentState)
+        if (validationError != null) {
+            _uiState.update {
+                it.copy(
+                    calibrationValidationError = validationError,
+                    calibrationSavedBanner = false,
+                )
+            }
+            return
+        }
 
         hasEditedDraftCalibration = false
         lastTrackingWarningRecorded = null
@@ -335,7 +429,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
             calibrationStore.save(draft)
             val events = eventLogger.record(
                 type = MonitoringEventType.CAMERA_STATUS,
-                message = "Camera calibration saved locally.",
+                message = "Camera calibration saved locally (${draft.displayLayoutMode.label} layout).",
                 timestampMs = System.currentTimeMillis(),
             )
             _uiState.update { state ->
@@ -343,6 +437,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                     savedCalibration = draft,
                     draftCalibration = draft,
                     calibrationSavedBanner = true,
+                    calibrationValidationError = null,
                     activeFluidAlertMessage = null,
                     eventHistory = events,
                 )
@@ -353,14 +448,37 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     fun resetCalibrationDraft() {
         hasEditedDraftCalibration = true
         _uiState.update { state ->
+            val defaults = CalibrationConfig(
+                isCalibrated = state.savedCalibration.isCalibrated,
+                updatedAtEpochMs = state.savedCalibration.updatedAtEpochMs,
+            )
             state.copy(
-                draftCalibration = CalibrationConfig(
-                    isCalibrated = state.savedCalibration.isCalibrated,
-                    updatedAtEpochMs = state.savedCalibration.updatedAtEpochMs,
-                ),
+                draftCalibration = defaults,
+                visibleCalibrationRegions = CalibrationTarget.entries.toSet(),
                 calibrationSavedBanner = false,
+                calibrationValidationError = null,
             )
         }
+    }
+
+    fun cancelCalibrationChanges() {
+        hasEditedDraftCalibration = false
+        _uiState.update { state ->
+            state.copy(
+                draftCalibration = state.savedCalibration,
+                calibrationSavedBanner = false,
+                calibrationValidationError = null,
+            )
+        }
+    }
+
+    private fun validateAgainstPreviewFrame(
+        config: CalibrationConfig,
+        state: CameraUiState,
+    ): String? {
+        val w = if (state.videoWidth > 0) state.videoWidth else 1600
+        val h = if (state.videoHeight > 0) state.videoHeight else 900
+        return RegionGeometry.validateCalibration(config, w, h).firstErrorMessage
     }
 
     fun toggleDashboardOverlay() {
@@ -523,8 +641,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     private fun evaluateMonitoringLoop() {
         val state = _uiState.value
         val shouldRun = state.status == ConnectionStatus.CONNECTED &&
-            state.savedCalibration.isCalibrated &&
-            state.activeTab != MonitorTab.CALIBRATE
+            state.savedCalibration.isCalibrated
 
         if (!shouldRun) {
             if (monitoringJob != null) {

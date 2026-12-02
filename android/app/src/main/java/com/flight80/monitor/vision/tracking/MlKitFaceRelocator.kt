@@ -1,7 +1,12 @@
 package com.flight80.monitor.vision.tracking
 
 import android.graphics.Bitmap
+import com.flight80.monitor.calibration.CalibrationTarget
+import com.flight80.monitor.calibration.CropPlanResult
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
+import com.flight80.monitor.calibration.RegionGeometry
+import com.flight80.monitor.vision.BitmapRegionCropper
 import com.flight80.monitor.vision.ocr.awaitResult
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.face.FaceDetection
@@ -12,12 +17,15 @@ import com.google.mlkit.vision.face.FaceLandmark
 data class FaceRelocationResult(
     val faceDetected: Boolean,
     val mouthAndBeddingZoneInFrame: NormalizedRect? = null,
+    val mouthAndBeddingRegionInFrame: NormalizedRegion? = null,
     val confidence: Float = 0f,
+    val calibrationError: String? = null,
 )
 
 /**
  * Low-frequency / on-demand face & mouth-zone locator constrained inside the user-calibrated
- * baby region. Avoids continuous whole-frame face detection overhead.
+ * baby region. Un-rotates only the baby region crop so face detection works accurately
+ * even when the baby region has a custom rotation angle.
  */
 class MlKitFaceRelocator {
 
@@ -31,15 +39,32 @@ class MlKitFaceRelocator {
 
     suspend fun locateWithinBabyRegion(
         frameBitmap: Bitmap,
-        babyRegion: NormalizedRect,
+        babyRegion: NormalizedRegion,
     ): FaceRelocationResult {
-        val bounds = babyRegion.toPixelBounds(frameBitmap.width, frameBitmap.height)
-        val crop = Bitmap.createBitmap(
-            frameBitmap,
-            bounds.left,
-            bounds.top,
-            bounds.width,
-            bounds.height,
+        val frameW = frameBitmap.width
+        val frameH = frameBitmap.height
+        val planResult = RegionGeometry.planRotatedCrop(
+            region = babyRegion,
+            frameWidth = frameW,
+            frameHeight = frameH,
+            minOutputWidth = 240,
+            minOutputHeight = 180,
+            maxOutputDim = 720,
+            minSizeNorm = NormalizedRegion.MIN_REGION_SIZE,
+        )
+        if (planResult is CropPlanResult.Invalid) {
+            return FaceRelocationResult(
+                faceDetected = false,
+                confidence = 0f,
+                calibrationError = planResult.reason,
+            )
+        }
+
+        val plan = (planResult as CropPlanResult.Valid).plan
+        val crop = BitmapRegionCropper.cropRotatedRegion(
+            frameBitmap = frameBitmap,
+            plan = plan,
+            highContrastForOcr = false,
         )
 
         return try {
@@ -69,26 +94,47 @@ class MlKitFaceRelocator {
             val zoneHalfW = (box.width() * 0.70f).coerceAtLeast(cropW * 0.22f)
             val zoneHalfH = (box.height() * 0.50f).coerceAtLeast(cropH * 0.18f)
 
-            val relLeft = ((anchorX - zoneHalfW) / cropW).coerceIn(0f, 1f)
-            val relTop = ((anchorY - zoneHalfH * 0.65f) / cropH).coerceIn(0f, 1f)
-            val relRight = ((anchorX + zoneHalfW) / cropW).coerceIn(0f, 1f)
-            val relBottom = ((anchorY + zoneHalfH * 1.25f) / cropH).coerceIn(0f, 1f)
+            val cropLeft = (anchorX - zoneHalfW).coerceIn(0f, cropW)
+            val cropTop = (anchorY - zoneHalfH * 0.65f).coerceIn(0f, cropH)
+            val cropRight = (anchorX + zoneHalfW).coerceIn(0f, cropW)
+            val cropBottom = (anchorY + zoneHalfH * 1.25f).coerceIn(0f, cropH)
 
-            val inFrame = NormalizedRect(
-                left = babyRegion.left + babyRegion.width * relLeft,
-                top = babyRegion.top + babyRegion.height * relTop,
-                right = babyRegion.left + babyRegion.width * relRight,
-                bottom = babyRegion.top + babyRegion.height * relBottom,
-            ).clamped(minSize = 0.05f)
+            val zoneCropCenterX = (cropLeft + cropRight) * 0.5f
+            val zoneCropCenterY = (cropTop + cropBottom) * 0.5f
+            val zoneCropWidth = (cropRight - cropLeft).coerceAtLeast(cropW * 0.12f)
+            val zoneCropHeight = (cropBottom - cropTop).coerceAtLeast(cropH * 0.12f)
+
+            val frameCenterPx = RegionGeometry.cropPointToFramePoint(plan, zoneCropCenterX, zoneCropCenterY)
+            val aspect = frameW.toFloat() / frameH.toFloat().coerceAtLeast(1f)
+
+            val mouthRegionInFrame = NormalizedRegion(
+                regionId = "mouth_zone",
+                centerX = (frameCenterPx.x / frameW.toFloat()).coerceIn(0f, 1f),
+                centerY = (frameCenterPx.y / frameH.toFloat()).coerceIn(0f, 1f),
+                width = ((zoneCropWidth / plan.scale) / frameW.toFloat()).coerceIn(0.05f, babyRegion.width),
+                height = ((zoneCropHeight / plan.scale) / frameH.toFloat()).coerceIn(0.05f, babyRegion.height),
+                rotationDegrees = babyRegion.rotationDegrees,
+            ).clamped(minSize = 0.05f, aspectRatio = aspect)
 
             FaceRelocationResult(
                 faceDetected = true,
-                mouthAndBeddingZoneInFrame = inFrame,
+                mouthAndBeddingZoneInFrame = mouthRegionInFrame.toBoundingRect(aspect),
+                mouthAndBeddingRegionInFrame = mouthRegionInFrame,
                 confidence = 0.92f,
             )
         } finally {
             crop.recycle()
         }
+    }
+
+    suspend fun locateWithinBabyRegion(
+        frameBitmap: Bitmap,
+        babyRegion: NormalizedRect,
+    ): FaceRelocationResult {
+        return locateWithinBabyRegion(
+            frameBitmap = frameBitmap,
+            babyRegion = NormalizedRegion.fromRect(CalibrationTarget.BABY.regionId, babyRegion, 0f),
+        )
     }
 
     fun close() {

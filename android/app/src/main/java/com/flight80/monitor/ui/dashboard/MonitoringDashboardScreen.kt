@@ -316,13 +316,18 @@ fun MonitoringDashboardScreen(
             }
         }
 
-        // 3. Recalibration warning when tracking confidence is insufficient
+        // 3. Recalibration warning or invalid calibration error
         uiState.tracking.recalibrationWarningMessage?.let { warningText ->
+            val isCalibrationError = uiState.tracking.calibrationErrorMessage != null ||
+                uiState.ocr.calibrationError != null
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF2B200B),
-                border = BorderStroke(1.dp, Flight80Colors.Connecting.copy(alpha = 0.7f)),
+                color = if (isCalibrationError) Flight80Colors.ErrorContainer else Color(0xFF2B200B),
+                border = BorderStroke(
+                    1.dp,
+                    if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting.copy(alpha = 0.7f),
+                ),
             ) {
                 Row(
                     modifier = Modifier
@@ -339,28 +344,28 @@ fun MonitoringDashboardScreen(
                         Icon(
                             imageVector = Icons.Outlined.CenterFocusStrong,
                             contentDescription = null,
-                            tint = Flight80Colors.Connecting,
+                            tint = if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting,
                             modifier = Modifier.size(20.dp),
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Recalibration Recommended",
+                                text = if (isCalibrationError) "Calibration Error" else "Recalibration Recommended",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color(0xFFFDE68A),
+                                color = if (isCalibrationError) Color(0xFFFECACA) else Color(0xFFFDE68A),
                             )
                             Text(
-                                text = warningText,
+                                text = uiState.ocr.calibrationError ?: warningText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFFCD34D),
+                                color = if (isCalibrationError) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
                             )
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onOpenCalibration,
-                        border = BorderStroke(1.dp, Flight80Colors.Connecting),
+                        border = BorderStroke(1.dp, if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = Flight80Colors.Connecting,
+                            contentColor = if (isCalibrationError) Color(0xFFFECACA) else Flight80Colors.Connecting,
                         ),
                     ) {
                         Icon(

@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -73,5 +74,101 @@ class CalibrationPersistenceTest {
 
         store.reset()
         assertFalse(store.calibrationFlow.first().isCalibrated)
+    }
+
+    @Test
+    fun storeAndCodecSaveAndRestoreIndependentRotationAnglesAndRegionIds() = runBlocking {
+        val store = InMemoryCalibrationStore()
+        val config = CalibrationConfig(
+            baby = NormalizedRegion(CalibrationTarget.BABY.regionId, 0.28f, 0.48f, 0.34f, 0.46f, rotationDegrees = 17f),
+            oximeter = NormalizedRegion(CalibrationTarget.OXIMETER.regionId, 0.72f, 0.50f, 0.26f, 0.30f, rotationDegrees = 90f),
+            spo2 = NormalizedRegion(CalibrationTarget.SPO2.regionId, 0.68f, 0.44f, 0.14f, 0.14f, rotationDegrees = 180f),
+            pulse = NormalizedRegion(CalibrationTarget.PULSE.regionId, 0.78f, 0.58f, 0.12f, 0.16f, rotationDegrees = 270f),
+            displayLayoutMode = DisplayLayoutMode.CUSTOM,
+            isCalibrated = true,
+            updatedAtEpochMs = 99_500L,
+        )
+
+        store.save(config)
+        val restored = store.calibrationFlow.first()
+
+        assertTrue(restored.isCalibrated)
+        assertEquals(DisplayLayoutMode.CUSTOM, restored.displayLayoutMode)
+        assertEquals(CalibrationTarget.BABY.regionId, restored.baby.regionId)
+        assertEquals(17f, restored.baby.rotationDegrees, 0.001f)
+        assertEquals(90f, restored.oximeter.rotationDegrees, 0.001f)
+        assertEquals(180f, restored.spo2.rotationDegrees, 0.001f)
+        assertEquals(270f, restored.pulse.rotationDegrees, 0.001f)
+        assertEquals(0.68f, restored.spo2.centerX, 0.001f)
+        assertEquals(0.78f, restored.pulse.centerX, 0.001f)
+    }
+
+    @Test
+    fun migratesLegacyV1CalibrationWithoutResettingUserRegions() {
+        val legacyPayload = CalibrationCodec.encodeLegacyV1(
+            babyRegion = NormalizedRect(0.10f, 0.16f, 0.46f, 0.72f),
+            oximeterRegion = NormalizedRect(0.58f, 0.22f, 0.90f, 0.78f),
+            spo2SubRegion = NormalizedRect(0.06f, 0.08f, 0.94f, 0.48f),
+            pulseSubRegion = NormalizedRect(0.06f, 0.52f, 0.94f, 0.92f),
+            isCalibrated = true,
+            updatedAtEpochMs = 1_750_000_000L,
+        )
+
+        val migrated = CalibrationCodec.decode(legacyPayload)
+
+        assertTrue(migrated.isCalibrated)
+        assertEquals(1_750_000_000L, migrated.updatedAtEpochMs)
+        assertEquals(0.28f, migrated.baby.centerX, 0.001f)
+        assertEquals(0.44f, migrated.baby.centerY, 0.001f)
+        assertEquals(0f, migrated.baby.rotationDegrees, 0.001f)
+        assertEquals(0.74f, migrated.oximeter.centerX, 0.001f)
+        assertEquals(0.50f, migrated.oximeter.centerY, 0.001f)
+        assertTrue(migrated.spo2.centerY < migrated.pulse.centerY)
+        assertEquals(DisplayLayoutMode.VERTICAL, migrated.displayLayoutMode)
+    }
+
+    @Test
+    fun horizontalAndVerticalLayoutsArrangeSpo2AndPulseAndAllowIndependentAdjustments() {
+        val base = CalibrationConfig(
+            baby = CalibrationConfig.DEFAULT_BABY,
+            oximeter = NormalizedRegion(
+                regionId = CalibrationTarget.OXIMETER.regionId,
+                centerX = 0.72f,
+                centerY = 0.50f,
+                width = 0.34f,
+                height = 0.36f,
+                rotationDegrees = 0f,
+            ),
+            isCalibrated = true,
+        )
+
+        // Horizontal: SpO2 left, Pulse right (side by side)
+        val horizontal = base.withLayoutOrientation(DisplayLayoutMode.HORIZONTAL)
+        assertEquals(DisplayLayoutMode.HORIZONTAL, horizontal.displayLayoutMode)
+        assertTrue(horizontal.spo2.centerX < horizontal.pulse.centerX)
+        assertEquals(horizontal.spo2.centerY, horizontal.pulse.centerY, 0.001f)
+
+        // Vertical: SpO2 above Pulse
+        val vertical = horizontal.withLayoutOrientation(DisplayLayoutMode.VERTICAL)
+        assertEquals(DisplayLayoutMode.VERTICAL, vertical.displayLayoutMode)
+        assertTrue(vertical.spo2.centerY < vertical.pulse.centerY)
+        assertEquals(vertical.spo2.centerX, vertical.pulse.centerX, 0.001f)
+
+        // Independent positioning & rotation of Pulse does not alter SpO2 or Oximeter
+        val movedPulse = vertical.pulse.copy(
+            centerX = 0.25f,
+            centerY = 0.80f,
+            rotationDegrees = 35f,
+        )
+        val custom = vertical
+            .withRegion(CalibrationTarget.PULSE, movedPulse)
+            .withLayoutOrientation(DisplayLayoutMode.CUSTOM)
+
+        assertEquals(DisplayLayoutMode.CUSTOM, custom.displayLayoutMode)
+        assertEquals(0.25f, custom.pulse.centerX, 0.001f)
+        assertEquals(35f, custom.pulse.rotationDegrees, 0.001f)
+        assertNotEquals(custom.spo2.rotationDegrees, custom.pulse.rotationDegrees)
+        assertEquals(vertical.spo2, custom.spo2)
+        assertEquals(vertical.oximeter, custom.oximeter)
     }
 }

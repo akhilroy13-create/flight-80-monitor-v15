@@ -1,7 +1,10 @@
 package com.flight80.monitor.vision.tracking
 
 import com.flight80.monitor.calibration.CalibrationConfig
+import com.flight80.monitor.calibration.CalibrationTarget
+import com.flight80.monitor.calibration.DisplayLayoutMode
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -97,5 +100,45 @@ class TrackingCoordinatorTest {
         val paused = machine.markPaused("Camera disconnected")
         assertEquals(TrackingStatus.PAUSED, paused.baby.status)
         assertEquals(TrackingStatus.PAUSED, paused.oximeter.status)
+    }
+
+    @Test
+    fun framingShiftPreservesIndependentRegionRotationAngles() {
+        val rotatedConfig = CalibrationConfig(
+            baby = NormalizedRegion(CalibrationTarget.BABY.regionId, 0.30f, 0.45f, 0.30f, 0.40f, rotationDegrees = 18f),
+            oximeter = NormalizedRegion(CalibrationTarget.OXIMETER.regionId, 0.72f, 0.50f, 0.26f, 0.30f, rotationDegrees = 90f),
+            spo2 = NormalizedRegion(CalibrationTarget.SPO2.regionId, 0.70f, 0.42f, 0.14f, 0.12f, rotationDegrees = 90f),
+            pulse = NormalizedRegion(CalibrationTarget.PULSE.regionId, 0.74f, 0.58f, 0.14f, 0.12f, rotationDegrees = 45f),
+            displayLayoutMode = DisplayLayoutMode.CUSTOM,
+            isCalibrated = true,
+        )
+
+        val machine = TrackingStateMachine()
+        machine.configure(rotatedConfig)
+        machine.applyFramingEstimate(FramingShiftEstimate(dxNormalized = 0.02f, dyNormalized = -0.01f, confidence = 0.92f))
+
+        val snap = machine.currentSnapshot()
+        assertEquals(18f, snap.baby.activeRotatedRegion.rotationDegrees, 0.001f)
+        assertEquals(90f, snap.oximeter.activeRotatedRegion.rotationDegrees, 0.001f)
+        assertEquals(90f, snap.spo2.activeRotatedRegion.rotationDegrees, 0.001f)
+        assertEquals(45f, snap.pulse.activeRotatedRegion.rotationDegrees, 0.001f)
+        assertEquals(0.72f, snap.spo2.activeRotatedRegion.centerX, 0.001f)
+        assertEquals(0.57f, snap.pulse.activeRotatedRegion.centerY, 0.001f)
+    }
+
+    @Test
+    fun outOfBoundsCalibrationTriggersImmediateCalibrationError() {
+        val invalid = CalibrationConfig(
+            baby = CalibrationConfig.DEFAULT_BABY,
+            oximeter = CalibrationConfig.DEFAULT_OXIMETER,
+            spo2 = NormalizedRegion(CalibrationTarget.SPO2.regionId, 0.99f, 0.50f, 0.15f, 0.15f, rotationDegrees = 0f),
+            pulse = CalibrationConfig.DEFAULT_PULSE,
+            isCalibrated = true,
+        )
+
+        val machine = TrackingStateMachine()
+        val snap = machine.configure(invalid)
+        assertTrue(snap.showRecalibrationWarning)
+        assertNotNull(snap.calibrationErrorMessage)
     }
 }

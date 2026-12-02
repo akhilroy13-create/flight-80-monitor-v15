@@ -25,14 +25,16 @@ interface CalibrationStore {
 }
 
 /**
- * Persists only normalized calibration regions locally via Jetpack DataStore.
+ * Persists only normalized calibration regions and rotation metadata locally via Jetpack DataStore.
+ * Safely migrates legacy v1 payloads without losing existing user calibration.
  * Camera credentials are never written to DataStore or disk.
  */
 class DataStoreCalibrationRepository(
     private val context: Context,
 ) : CalibrationStore {
 
-    private val payloadKey = stringPreferencesKey("calibration_v1")
+    private val legacyV1Key = stringPreferencesKey("calibration_v1")
+    private val payloadV2Key = stringPreferencesKey("calibration_v2")
 
     override val calibrationFlow: Flow<CalibrationConfig> = context.calibrationDataStore.data
         .catch { exception ->
@@ -43,19 +45,31 @@ class DataStoreCalibrationRepository(
             }
         }
         .map { prefs ->
-            CalibrationCodec.decode(prefs[payloadKey])
+            val v2Payload = prefs[payloadV2Key]
+            val decodedV2 = if (!v2Payload.isNullOrBlank()) CalibrationCodec.decode(v2Payload) else null
+            if (decodedV2 != null && (decodedV2.isCalibrated || decodedV2.updatedAtEpochMs > 0L)) {
+                decodedV2
+            } else {
+                val legacyPayload = prefs[legacyV1Key]
+                if (!legacyPayload.isNullOrBlank()) {
+                    CalibrationCodec.decode(legacyPayload)
+                } else {
+                    decodedV2 ?: CalibrationConfig()
+                }
+            }
         }
 
     override suspend fun save(config: CalibrationConfig) {
         val encoded = CalibrationCodec.encode(config.copy(isCalibrated = true))
         context.calibrationDataStore.edit { prefs ->
-            prefs[payloadKey] = encoded
+            prefs[payloadV2Key] = encoded
         }
     }
 
     override suspend fun reset() {
         context.calibrationDataStore.edit { prefs ->
-            prefs.remove(payloadKey)
+            prefs.remove(payloadV2Key)
+            prefs.remove(legacyV1Key)
         }
     }
 }

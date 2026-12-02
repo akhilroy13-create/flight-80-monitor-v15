@@ -5,6 +5,8 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import com.flight80.monitor.calibration.CalibrationConfig
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
+import com.flight80.monitor.calibration.RegionGeometry
 import com.flight80.monitor.vision.fluid.FluidChangeDetector
 import com.flight80.monitor.vision.fluid.FluidDetectionResult
 import com.flight80.monitor.vision.ocr.ConsecutiveFrameValidator
@@ -29,10 +31,11 @@ data class FrameMonitoringUpdate(
 
 /**
  * Coordinates on-device frame analysis off the Main thread:
+ * - Validates calibrated rotated regions against live frame dimensions
  * - Global framing shift check (coarse 48x27 luma grid)
- * - Baby region similarity check + on-demand / low-cadence ML Kit face relocation
- * - Separate SpO2 & Pulse ML Kit Text Recognition + consecutive-frame validation
- * - Experimental mouth/nose/chin & bedding visual fluid change detection
+ * - Rotated baby region similarity check + on-demand / low-cadence ML Kit face relocation
+ * - Independent rotated SpO2 & Pulse ML Kit Text Recognition + consecutive-frame validation
+ * - Experimental mouth/nose/chin & bedding visual fluid change detection on rotated crop
  */
 class MonitoringPipelineCoordinator(
     private val ocrEngine: MlKitOcrEngine = MlKitOcrEngine(),
@@ -60,7 +63,7 @@ class MonitoringPipelineCoordinator(
     private var lastOcrSnapshot: OcrSnapshot = OcrSnapshot()
 
     fun configureCalibration(config: CalibrationConfig): TrackingSnapshot {
-        calibration = config.normalized()
+        calibration = config
         referenceFrameLuma = null
         referenceBabyLuma = null
         cycleCounter = 0L
@@ -96,22 +99,38 @@ class MonitoringPipelineCoordinator(
                 return@withContext FrameMonitoringUpdate(
                     tracking = trackingStateMachine.currentSnapshot(),
                     ocr = lastOcrSnapshot,
-                    fluidResult = FluidDetectionResult(
-                        possibleFluidDetected = false,
-                        changedAreaFraction = 0f,
-                        contiguousClusterFraction = 0f,
-                        globalLightingRatio = 1f,
-                        consecutiveDetections = 0,
-                        isBaselineReady = false,
-                    ),
+                    fluidResult = inactiveFluidResult(),
+                    timestampMs = timestampMs,
+                )
+            }
+
+            // 0. Validate calibrated regions against actual frame dimensions before cropping
+            val validation = RegionGeometry.validateCalibration(
+                config = calibration,
+                frameWidth = frameBitmap.width,
+                frameHeight = frameBitmap.height,
+            )
+            if (!validation.isValid) {
+                val errorReason = validation.firstErrorMessage ?: "Invalid calibration region bounds."
+                fluidDetector.reset()
+                val errorTracking = trackingStateMachine.markCalibrationError(errorReason)
+                val errorOcr = OcrSnapshot(
+                    spo2 = spo2Validator.markTrackingLost(),
+                    pulse = pulseValidator.markTrackingLost(),
+                    calibrationError = errorReason,
+                )
+                lastOcrSnapshot = errorOcr
+                return@withContext FrameMonitoringUpdate(
+                    tracking = errorTracking,
+                    ocr = errorOcr,
+                    fluidResult = inactiveFluidResult(),
                     timestampMs = timestampMs,
                 )
             }
 
             // 1. Coarse global framing estimation every 2nd cycle
-            val currentFrameLuma = sampleLumaGrid(
+            val currentFrameLuma = sampleFullFrameLumaGrid(
                 bitmap = frameBitmap,
-                region = FULL_FRAME,
                 gridW = CameraFramingEstimator.GRID_WIDTH,
                 gridH = CameraFramingEstimator.GRID_HEIGHT,
             )
@@ -123,21 +142,26 @@ class MonitoringPipelineCoordinator(
                 trackingStateMachine.applyFramingEstimate(shift)
             }
 
-            // 2. Baby region tracking: cheap luma similarity first; ML Kit FaceDetection only on start,
+            // 2. Rotated baby region tracking: cheap luma similarity first; ML Kit FaceDetection on start,
             //    when similarity drops, or low-cadence periodic refresh (every 10 cycles)
-            val activeBabyRegion = trackingStateMachine.currentSnapshot().baby.activeRegion
-            val currentBabyLuma = sampleLumaGrid(
+            val activeBabyRegion = trackingStateMachine.currentSnapshot().baby.activeRotatedRegion
+            val currentBabyLuma = sampleRotatedLumaGrid(
                 bitmap = frameBitmap,
                 region = activeBabyRegion,
                 gridW = BABY_ANCHOR_GRID,
                 gridH = BABY_ANCHOR_GRID,
             )
-            val baseBabyLuma = referenceBabyLuma
-            val babySimilarity = if (baseBabyLuma == null) {
-                referenceBabyLuma = currentBabyLuma
-                1f
+
+            val babySimilarity = if (currentBabyLuma == null) {
+                0f
             } else {
-                computeNormalizedSimilarity(baseBabyLuma, currentBabyLuma)
+                val baseBabyLuma = referenceBabyLuma
+                if (baseBabyLuma == null) {
+                    referenceBabyLuma = currentBabyLuma
+                    1f
+                } else {
+                    computeNormalizedSimilarity(baseBabyLuma, currentBabyLuma)
+                }
             }
 
             val shouldRunFaceRelocation = cycleCounter == 1L ||
@@ -146,15 +170,22 @@ class MonitoringPipelineCoordinator(
 
             if (shouldRunFaceRelocation) {
                 val faceResult = faceRelocator.locateWithinBabyRegion(frameBitmap, activeBabyRegion)
-                if (faceResult.faceDetected) {
-                    referenceBabyLuma = currentBabyLuma
+                if (faceResult.calibrationError != null) {
+                    trackingStateMachine.onBabyObservation(
+                        faceOrAnchorDetected = false,
+                        calibrationError = faceResult.calibrationError,
+                    )
+                } else if (faceResult.faceDetected) {
+                    if (currentBabyLuma != null) {
+                        referenceBabyLuma = currentBabyLuma
+                    }
                     trackingStateMachine.onBabyObservation(
                         faceOrAnchorDetected = true,
                         relocatedMouthZoneInFrame = faceResult.mouthAndBeddingZoneInFrame,
+                        relocatedMouthRegionInFrame = faceResult.mouthAndBeddingRegionInFrame,
                         similarityConfidence = faceResult.confidence,
                     )
                 } else {
-                    // Fallback to luma anchor when face is turned / dim IR; drop confidence if occluded or moved out
                     trackingStateMachine.onBabyObservation(
                         faceOrAnchorDetected = babySimilarity >= 0.55f,
                         relocatedMouthZoneInFrame = null,
@@ -169,50 +200,63 @@ class MonitoringPipelineCoordinator(
                 )
             }
 
-            // 3. Experimental baby visual monitoring inside active mouth/nose/chin + nearby bedding zone
+            // 3. Experimental baby visual monitoring inside active rotated mouth/nose/chin + bedding zone
             val trackingAfterBaby = trackingStateMachine.currentSnapshot()
             val fluidResult = if (trackingAfterBaby.baby.status == TrackingStatus.RECALIBRATION_NEEDED) {
                 fluidDetector.reset()
-                FluidDetectionResult(
-                    possibleFluidDetected = false,
-                    changedAreaFraction = 0f,
-                    contiguousClusterFraction = 0f,
-                    globalLightingRatio = 1f,
-                    consecutiveDetections = 0,
-                    isBaselineReady = false,
-                )
+                inactiveFluidResult()
             } else {
-                val sampledZone = sampleArgbGrid(
+                val sampledZone = sampleRotatedArgbGrid(
                     bitmap = frameBitmap,
-                    region = trackingAfterBaby.activeMouthZone,
+                    region = trackingAfterBaby.activeMouthRegion,
                     gridSize = FluidChangeDetector.DEFAULT_GRID_SIZE,
                 )
-                fluidDetector.analyzeSampledArgb(sampledZone)
+                if (sampledZone != null) {
+                    fluidDetector.analyzeSampledArgb(sampledZone)
+                } else {
+                    fluidDetector.reset()
+                    inactiveFluidResult()
+                }
             }
 
-            // 4. Separate SpO2 & Pulse OCR + slight oximeter relocation on misses
-            val oximeterStateBefore = trackingStateMachine.currentSnapshot().oximeter
+            // 4. Separate independent rotated SpO2 & Pulse OCR + slight oximeter relocation on misses
+            val snapshotBeforeOcr = trackingStateMachine.currentSnapshot()
+            val oximeterStateBefore = snapshotBeforeOcr.oximeter
             val allowExpandedOcr = oximeterStateBefore.consecutiveMisses >= 1 &&
                 (cycleCounter % 2L == 1L)
 
             val ocrCycle = ocrEngine.readOximeterRegions(
                 frameBitmap = frameBitmap,
-                oximeterRegion = oximeterStateBefore.activeRegion,
-                calibration = calibration,
+                oximeterRegion = oximeterStateBefore.activeRotatedRegion,
+                spo2Region = snapshotBeforeOcr.spo2.activeRotatedRegion,
+                pulseRegion = snapshotBeforeOcr.pulse.activeRotatedRegion,
                 allowExpandedRelocationSearch = allowExpandedOcr,
             )
 
-            val hasOximeterSignal = ocrCycle.spo2Parsed is ParsedOcrMetric.Valid ||
-                ocrCycle.pulseParsed is ParsedOcrMetric.Valid ||
-                ocrCycle.spo2ObservedAnyText ||
-                ocrCycle.pulseObservedAnyText
+            val hasOximeterSignal = ocrCycle.calibrationError == null && (
+                ocrCycle.spo2Parsed is ParsedOcrMetric.Valid ||
+                    ocrCycle.pulseParsed is ParsedOcrMetric.Valid ||
+                    ocrCycle.spo2ObservedAnyText ||
+                    ocrCycle.pulseObservedAnyText
+                )
 
             val updatedOximeter = trackingStateMachine.onOximeterObservation(
                 hasValidReadingsOrLabels = hasOximeterSignal,
                 relocatedRegion = ocrCycle.relocatedOximeterRegion,
+                relocatedShiftDx = ocrCycle.relocatedShiftDx,
+                relocatedShiftDy = ocrCycle.relocatedShiftDy,
+                calibrationError = ocrCycle.calibrationError,
             )
 
-            val updatedOcrSnapshot = if (updatedOximeter.status == TrackingStatus.RECALIBRATION_NEEDED) {
+            val updatedOcrSnapshot = if (ocrCycle.calibrationError != null) {
+                OcrSnapshot(
+                    spo2 = spo2Validator.markTrackingLost(),
+                    pulse = pulseValidator.markTrackingLost(),
+                    spo2TextObserved = false,
+                    pulseTextObserved = false,
+                    calibrationError = ocrCycle.calibrationError,
+                )
+            } else if (updatedOximeter.status == TrackingStatus.RECALIBRATION_NEEDED) {
                 OcrSnapshot(
                     spo2 = spo2Validator.markTrackingLost(),
                     pulse = pulseValidator.markTrackingLost(),
@@ -241,25 +285,72 @@ class MonitoringPipelineCoordinator(
         }
     }
 
-    private fun sampleLumaGrid(
+    private fun inactiveFluidResult(): FluidDetectionResult = FluidDetectionResult(
+        possibleFluidDetected = false,
+        changedAreaFraction = 0f,
+        contiguousClusterFraction = 0f,
+        globalLightingRatio = 1f,
+        consecutiveDetections = 0,
+        isBaselineReady = false,
+    )
+
+    private fun sampleFullFrameLumaGrid(
         bitmap: Bitmap,
-        region: NormalizedRect,
         gridW: Int,
         gridH: Int,
     ): FloatArray {
-        val bounds = region.toPixelBounds(bitmap.width, bitmap.height)
         val scaled = Bitmap.createBitmap(gridW, gridH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(scaled)
         canvas.drawBitmap(
             bitmap,
-            Rect(bounds.left, bounds.top, bounds.right, bounds.bottom),
+            Rect(0, 0, bitmap.width, bitmap.height),
             Rect(0, 0, gridW, gridH),
             null,
         )
         val pixels = IntArray(gridW * gridH)
         scaled.getPixels(pixels, 0, gridW, 0, 0, gridW, gridH)
         scaled.recycle()
+        return pixelsToLuma(pixels)
+    }
 
+    private fun sampleRotatedLumaGrid(
+        bitmap: Bitmap,
+        region: NormalizedRegion,
+        gridW: Int,
+        gridH: Int,
+    ): FloatArray? {
+        val scaled = BitmapRegionCropper.cropRegionToExactGrid(
+            frameBitmap = bitmap,
+            region = region,
+            gridW = gridW,
+            gridH = gridH,
+            minSizeNorm = NormalizedRegion.MIN_REGION_SIZE,
+        ) ?: return null
+        val pixels = IntArray(gridW * gridH)
+        scaled.getPixels(pixels, 0, gridW, 0, 0, gridW, gridH)
+        scaled.recycle()
+        return pixelsToLuma(pixels)
+    }
+
+    private fun sampleRotatedArgbGrid(
+        bitmap: Bitmap,
+        region: NormalizedRegion,
+        gridSize: Int,
+    ): IntArray? {
+        val scaled = BitmapRegionCropper.cropRegionToExactGrid(
+            frameBitmap = bitmap,
+            region = region,
+            gridW = gridSize,
+            gridH = gridSize,
+            minSizeNorm = 0.04f,
+        ) ?: return null
+        val pixels = IntArray(gridSize * gridSize)
+        scaled.getPixels(pixels, 0, gridSize, 0, 0, gridSize, gridSize)
+        scaled.recycle()
+        return pixels
+    }
+
+    private fun pixelsToLuma(pixels: IntArray): FloatArray {
         val luma = FloatArray(pixels.size)
         for (i in pixels.indices) {
             val px = pixels[i]
@@ -269,26 +360,6 @@ class MonitoringPipelineCoordinator(
             luma[i] = 0.299f * r + 0.587f * g + 0.114f * b
         }
         return luma
-    }
-
-    private fun sampleArgbGrid(
-        bitmap: Bitmap,
-        region: NormalizedRect,
-        gridSize: Int,
-    ): IntArray {
-        val bounds = region.toPixelBounds(bitmap.width, bitmap.height)
-        val scaled = Bitmap.createBitmap(gridSize, gridSize, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(scaled)
-        canvas.drawBitmap(
-            bitmap,
-            Rect(bounds.left, bounds.top, bounds.right, bounds.bottom),
-            Rect(0, 0, gridSize, gridSize),
-            null,
-        )
-        val pixels = IntArray(gridSize * gridSize)
-        scaled.getPixels(pixels, 0, gridSize, 0, 0, gridSize, gridSize)
-        scaled.recycle()
-        return pixels
     }
 
     private fun computeNormalizedSimilarity(reference: FloatArray, current: FloatArray): Float {
@@ -308,7 +379,6 @@ class MonitoringPipelineCoordinator(
     }
 
     companion object {
-        private val FULL_FRAME = NormalizedRect(0f, 0f, 1f, 1f)
         private const val BABY_ANCHOR_GRID = 24
         private const val FACE_RELOCATE_INTERVAL_CYCLES = 10L
     }

@@ -33,7 +33,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
@@ -41,7 +43,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.flight80.monitor.calibration.CalibrationConfig
-import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
 import com.flight80.monitor.ui.theme.Flight80Colors
 import com.flight80.monitor.vision.tracking.TrackingSnapshot
 import com.flight80.monitor.vision.tracking.TrackingStatus
@@ -163,7 +165,7 @@ fun LiveCameraFeedBox(
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.68f))
                         .border(1.dp, Flight80Colors.Border, RoundedCornerShape(6.dp))
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -199,65 +201,69 @@ fun TrackingOverlayCanvas(
     if (!calibration.isCalibrated) return
 
     Canvas(modifier = modifier.fillMaxSize()) {
-        val babyRect = tracking.baby.activeRegion
+        val babyRegion = tracking.baby.rotatedRegion ?: calibration.baby
         val babyColor = if (tracking.baby.status == TrackingStatus.RECALIBRATION_NEEDED) {
             Flight80Colors.Error
         } else {
-            Flight80Colors.Primary
+            Flight80Colors.RegionBaby
         }
 
-        drawNormalizedBox(
-            rect = babyRect,
+        drawRotatedNormalizedBox(
+            region = babyRegion,
             color = babyColor,
             strokeWidthPx = 2.dp.toPx(),
         )
 
-        // Active mouth / nose / chin + bedding monitoring sub-zone
-        drawNormalizedBox(
-            rect = tracking.activeMouthZone,
+        // Active mouth / nose / chin + bedding monitoring sub-zone (rotated with baby region)
+        drawRotatedNormalizedBox(
+            region = tracking.activeMouthRegion,
             color = Color(0xFFF59E0B),
             strokeWidthPx = 1.5.dp.toPx(),
             dashed = true,
         )
 
-        val oxRect = tracking.oximeter.activeRegion
+        val oxRegion = tracking.oximeter.rotatedRegion ?: calibration.oximeter
         val oxColor = if (tracking.oximeter.status == TrackingStatus.RECALIBRATION_NEEDED) {
             Flight80Colors.Error
         } else {
-            Flight80Colors.Connected
+            Flight80Colors.RegionOximeter
         }
 
-        drawNormalizedBox(
-            rect = oxRect,
+        drawRotatedNormalizedBox(
+            region = oxRegion,
             color = oxColor,
             strokeWidthPx = 2.dp.toPx(),
         )
 
-        drawNormalizedBox(
-            rect = oxRect.resolveSubRegion(calibration.spo2SubRegion),
-            color = Flight80Colors.Connected.copy(alpha = 0.75f),
-            strokeWidthPx = 1.2.dp.toPx(),
+        val spo2Region = tracking.spo2.rotatedRegion ?: calibration.spo2
+        val pulseRegion = tracking.pulse.rotatedRegion ?: calibration.pulse
+
+        drawRotatedNormalizedBox(
+            region = spo2Region,
+            color = Flight80Colors.RegionSpo2,
+            strokeWidthPx = 1.6.dp.toPx(),
             dashed = true,
         )
-        drawNormalizedBox(
-            rect = oxRect.resolveSubRegion(calibration.pulseSubRegion),
-            color = Flight80Colors.Primary.copy(alpha = 0.75f),
-            strokeWidthPx = 1.2.dp.toPx(),
+        drawRotatedNormalizedBox(
+            region = pulseRegion,
+            color = Flight80Colors.RegionPulse,
+            strokeWidthPx = 1.6.dp.toPx(),
             dashed = true,
         )
     }
 }
 
-private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNormalizedBox(
-    rect: NormalizedRect,
+private fun DrawScope.drawRotatedNormalizedBox(
+    region: NormalizedRegion,
     color: Color,
     strokeWidthPx: Float,
     dashed: Boolean = false,
 ) {
-    val left = rect.left * size.width
-    val top = rect.top * size.height
-    val width = rect.width * size.width
-    val height = rect.height * size.height
+    val cx = region.centerX * size.width
+    val cy = region.centerY * size.height
+    val w = region.width * size.width
+    val h = region.height * size.height
+    val topLeft = Offset(cx - w * 0.5f, cy - h * 0.5f)
 
     val pathEffect = if (dashed) {
         PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
@@ -265,12 +271,14 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawNormalizedBox(
         null
     }
 
-    drawRect(
-        color = color,
-        topLeft = Offset(left, top),
-        size = Size(width, height),
-        style = Stroke(width = strokeWidthPx, pathEffect = pathEffect),
-    )
+    rotate(degrees = region.rotationDegrees, pivot = Offset(cx, cy)) {
+        drawRect(
+            color = color,
+            topLeft = topLeft,
+            size = Size(w, h),
+            style = Stroke(width = strokeWidthPx, pathEffect = pathEffect),
+        )
+    }
 }
 
 @Composable

@@ -31,9 +31,13 @@ data class OcrSnapshot(
     val pulse: MetricReadingState = MetricReadingState(label = "Pulse", unit = "bpm"),
     val spo2TextObserved: Boolean = false,
     val pulseTextObserved: Boolean = false,
+    val calibrationError: String? = null,
 ) {
     val overallStatusLabel: String
         get() = when {
+            calibrationError != null ->
+                "Calibration error"
+
             spo2.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST ||
                 pulse.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST ->
                 "Paused — recalibration needed"

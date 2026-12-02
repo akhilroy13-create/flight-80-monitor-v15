@@ -1,13 +1,14 @@
 package com.flight80.monitor.vision.ocr
 
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
-import android.graphics.Rect
 import com.flight80.monitor.calibration.CalibrationConfig
+import com.flight80.monitor.calibration.CalibrationTarget
+import com.flight80.monitor.calibration.CropPlan
+import com.flight80.monitor.calibration.CropPlanResult
 import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.NormalizedRegion
+import com.flight80.monitor.calibration.RegionGeometry
+import com.flight80.monitor.vision.BitmapRegionCropper
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
@@ -23,13 +24,17 @@ data class OximeterOcrCycleResult(
     val pulseParsed: ParsedOcrMetric,
     val spo2ObservedAnyText: Boolean,
     val pulseObservedAnyText: Boolean,
-    val relocatedOximeterRegion: NormalizedRect? = null,
+    val relocatedOximeterRegion: NormalizedRegion? = null,
+    val relocatedShiftDx: Float = 0f,
+    val relocatedShiftDy: Float = 0f,
+    val calibrationError: String? = null,
 )
 
 /**
  * Local on-device OCR processor powered by Google ML Kit Text Recognition.
- * Runs separate crops for SpO2 and Pulse regions and optionally performs a padded local
- * search when tracking confidence drops to relocate a slightly moved Flight-80 display.
+ * Runs independent rotated crops for SpO2 and Pulse regions without rotating the entire
+ * camera image, validates region bounds before cropping, and optionally performs a padded
+ * search when tracking confidence drops.
  */
 class MlKitOcrEngine {
 
@@ -39,15 +44,57 @@ class MlKitOcrEngine {
 
     suspend fun readOximeterRegions(
         frameBitmap: Bitmap,
-        oximeterRegion: NormalizedRect,
-        calibration: CalibrationConfig,
+        oximeterRegion: NormalizedRegion,
+        spo2Region: NormalizedRegion,
+        pulseRegion: NormalizedRegion,
         allowExpandedRelocationSearch: Boolean,
     ): OximeterOcrCycleResult {
-        val spo2Norm = oximeterRegion.resolveSubRegion(calibration.spo2SubRegion)
-        val pulseNorm = oximeterRegion.resolveSubRegion(calibration.pulseSubRegion)
+        val frameW = frameBitmap.width
+        val frameH = frameBitmap.height
 
-        val spo2Text = recognizeCroppedRegion(frameBitmap, spo2Norm)
-        val pulseText = recognizeCroppedRegion(frameBitmap, pulseNorm)
+        val spo2PlanResult = RegionGeometry.planRotatedCrop(
+            region = spo2Region,
+            frameWidth = frameW,
+            frameHeight = frameH,
+            minOutputWidth = 240,
+            minOutputHeight = 120,
+            maxOutputDim = 720,
+            minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
+        )
+        if (spo2PlanResult is CropPlanResult.Invalid) {
+            return OximeterOcrCycleResult(
+                spo2Parsed = ParsedOcrMetric.Empty,
+                pulseParsed = ParsedOcrMetric.Empty,
+                spo2ObservedAnyText = false,
+                pulseObservedAnyText = false,
+                calibrationError = spo2PlanResult.reason,
+            )
+        }
+
+        val pulsePlanResult = RegionGeometry.planRotatedCrop(
+            region = pulseRegion,
+            frameWidth = frameW,
+            frameHeight = frameH,
+            minOutputWidth = 240,
+            minOutputHeight = 120,
+            maxOutputDim = 720,
+            minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
+        )
+        if (pulsePlanResult is CropPlanResult.Invalid) {
+            return OximeterOcrCycleResult(
+                spo2Parsed = ParsedOcrMetric.Empty,
+                pulseParsed = ParsedOcrMetric.Empty,
+                spo2ObservedAnyText = false,
+                pulseObservedAnyText = false,
+                calibrationError = pulsePlanResult.reason,
+            )
+        }
+
+        val spo2Plan = (spo2PlanResult as CropPlanResult.Valid).plan
+        val pulsePlan = (pulsePlanResult as CropPlanResult.Valid).plan
+
+        val spo2Text = recognizePlannedRegion(frameBitmap, spo2Plan)
+        val pulseText = recognizePlannedRegion(frameBitmap, pulsePlan)
 
         val spo2Parsed = OcrReadingParser.parseSpo2(spo2Text.text)
         val pulseParsed = OcrReadingParser.parsePulse(pulseText.text)
@@ -63,33 +110,75 @@ class MlKitOcrEngine {
             )
         }
 
-        // Expanded search around calibrated oximeter region only when direct region fails
-        val expanded = calibration.oximeterRegion.expand(marginFraction = 0.18f)
-        val expandedText = recognizeCroppedRegion(frameBitmap, expanded)
-        val relocatedRect = inferRelocatedRegion(
-            expandedRegion = expanded,
-            frameWidth = frameBitmap.width,
-            frameHeight = frameBitmap.height,
+        // Expanded search around calibrated oximeter display region only when direct crops fail
+        val aspect = frameW.toFloat() / frameH.toFloat().coerceAtLeast(1f)
+        val expandedOximeter = oximeterRegion.expand(marginFraction = 0.16f, aspectRatio = aspect)
+        val expandedPlanResult = RegionGeometry.planRotatedCrop(
+            region = expandedOximeter,
+            frameWidth = frameW,
+            frameHeight = frameH,
+            minOutputWidth = 320,
+            minOutputHeight = 200,
+            maxOutputDim = 840,
+            minSizeNorm = NormalizedRegion.MIN_REGION_SIZE,
+        )
+        if (expandedPlanResult !is CropPlanResult.Valid) {
+            return OximeterOcrCycleResult(
+                spo2Parsed = spo2Parsed,
+                pulseParsed = pulseParsed,
+                spo2ObservedAnyText = spo2HasText,
+                pulseObservedAnyText = pulseHasText,
+            )
+        }
+
+        val expandedPlan = expandedPlanResult.plan
+        val expandedText = recognizePlannedRegion(frameBitmap, expandedPlan)
+        val relocatedShift = inferRelocatedShift(
+            expandedPlan = expandedPlan,
+            frameWidth = frameW,
+            frameHeight = frameH,
             textResult = expandedText,
-            fallbackSizeRegion = oximeterRegion,
+            referenceRegion = oximeterRegion,
         )
 
-        if (relocatedRect != null) {
-            val newSpo2Text = recognizeCroppedRegion(
-                frameBitmap,
-                relocatedRect.resolveSubRegion(calibration.spo2SubRegion),
+        if (relocatedShift != null) {
+            val (dxNorm, dyNorm) = relocatedShift
+            val shiftedOximeter = oximeterRegion.offsetClamped(dxNorm, dyNorm, aspectRatio = aspect)
+            val shiftedSpo2 = spo2Region.offsetClamped(dxNorm, dyNorm, aspectRatio = aspect)
+            val shiftedPulse = pulseRegion.offsetClamped(dxNorm, dyNorm, aspectRatio = aspect)
+
+            val retrySpo2Plan = RegionGeometry.planRotatedCrop(
+                region = shiftedSpo2,
+                frameWidth = frameW,
+                frameHeight = frameH,
+                minOutputWidth = 240,
+                minOutputHeight = 120,
+                maxOutputDim = 720,
+                minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
             )
-            val newPulseText = recognizeCroppedRegion(
-                frameBitmap,
-                relocatedRect.resolveSubRegion(calibration.pulseSubRegion),
+            val retryPulsePlan = RegionGeometry.planRotatedCrop(
+                region = shiftedPulse,
+                frameWidth = frameW,
+                frameHeight = frameH,
+                minOutputWidth = 240,
+                minOutputHeight = 120,
+                maxOutputDim = 720,
+                minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
             )
-            return OximeterOcrCycleResult(
-                spo2Parsed = OcrReadingParser.parseSpo2(newSpo2Text.text),
-                pulseParsed = OcrReadingParser.parsePulse(newPulseText.text),
-                spo2ObservedAnyText = newSpo2Text.text.isNotBlank(),
-                pulseObservedAnyText = newPulseText.text.isNotBlank(),
-                relocatedOximeterRegion = relocatedRect,
-            )
+
+            if (retrySpo2Plan is CropPlanResult.Valid && retryPulsePlan is CropPlanResult.Valid) {
+                val newSpo2Text = recognizePlannedRegion(frameBitmap, retrySpo2Plan.plan)
+                val newPulseText = recognizePlannedRegion(frameBitmap, retryPulsePlan.plan)
+                return OximeterOcrCycleResult(
+                    spo2Parsed = OcrReadingParser.parseSpo2(newSpo2Text.text),
+                    pulseParsed = OcrReadingParser.parsePulse(newPulseText.text),
+                    spo2ObservedAnyText = newSpo2Text.text.isNotBlank(),
+                    pulseObservedAnyText = newPulseText.text.isNotBlank(),
+                    relocatedOximeterRegion = shiftedOximeter,
+                    relocatedShiftDx = dxNorm,
+                    relocatedShiftDy = dyNorm,
+                )
+            }
         }
 
         return OximeterOcrCycleResult(
@@ -100,27 +189,38 @@ class MlKitOcrEngine {
         )
     }
 
-    private suspend fun recognizeCroppedRegion(
+    /**
+     * Backward-compatible entry point delegating to independent rotated regions.
+     */
+    suspend fun readOximeterRegions(
         frameBitmap: Bitmap,
-        normalizedRegion: NormalizedRect,
-    ): Text {
-        val bounds = normalizedRegion.toPixelBounds(frameBitmap.width, frameBitmap.height)
-        val rawCrop = Bitmap.createBitmap(
-            frameBitmap,
-            bounds.left,
-            bounds.top,
-            bounds.width,
-            bounds.height,
+        oximeterRegion: NormalizedRect,
+        calibration: CalibrationConfig,
+        allowExpandedRelocationSearch: Boolean,
+    ): OximeterOcrCycleResult {
+        val baseOximeter = NormalizedRegion.fromRect(
+            regionId = CalibrationTarget.OXIMETER.regionId,
+            rect = oximeterRegion,
+            rotationDegrees = calibration.oximeter.rotationDegrees,
         )
+        return readOximeterRegions(
+            frameBitmap = frameBitmap,
+            oximeterRegion = baseOximeter,
+            spo2Region = calibration.spo2,
+            pulseRegion = calibration.pulse,
+            allowExpandedRelocationSearch = allowExpandedRelocationSearch,
+        )
+    }
 
-        // Upscale small sub-crops and boost contrast for LED/LCD oximeter digits
-        val targetWidth = (rawCrop.width * 2).coerceIn(160, 720)
-        val targetHeight = (rawCrop.height * 2).coerceIn(80, 480)
-        val prepared = createHighContrastScaledBitmap(rawCrop, targetWidth, targetHeight)
-        if (prepared !== rawCrop) {
-            rawCrop.recycle()
-        }
-
+    private suspend fun recognizePlannedRegion(
+        frameBitmap: Bitmap,
+        plan: CropPlan,
+    ): Text {
+        val prepared = BitmapRegionCropper.cropRotatedRegion(
+            frameBitmap = frameBitmap,
+            plan = plan,
+            highContrastForOcr = true,
+        )
         return try {
             recognizer.process(InputImage.fromBitmap(prepared, 0)).awaitResult()
         } finally {
@@ -128,13 +228,13 @@ class MlKitOcrEngine {
         }
     }
 
-    private fun inferRelocatedRegion(
-        expandedRegion: NormalizedRect,
+    private fun inferRelocatedShift(
+        expandedPlan: CropPlan,
         frameWidth: Int,
         frameHeight: Int,
         textResult: Text,
-        fallbackSizeRegion: NormalizedRect,
-    ): NormalizedRect? {
+        referenceRegion: NormalizedRegion,
+    ): Pair<Float, Float>? {
         val boxes = textResult.textBlocks
             .filter { block ->
                 val text = block.text
@@ -158,59 +258,16 @@ class MlKitOcrEngine {
             if (box.bottom > maxY) maxY = box.bottom
         }
 
-        // Convert bounding box from scaled expanded crop back into normalized frame coordinates
-        val expandedPx = expandedRegion.toPixelBounds(frameWidth, frameHeight)
-        val scaledWidth = (expandedPx.width * 2).coerceIn(160, 720).toFloat()
-        val scaledHeight = (expandedPx.height * 2).coerceIn(80, 480).toFloat()
+        val cropCenterX = (minX + maxX) * 0.5f
+        val cropCenterY = (minY + maxY) * 0.5f
+        val framePoint = RegionGeometry.cropPointToFramePoint(expandedPlan, cropCenterX, cropCenterY)
 
-        val relCenterX = ((minX + maxX) * 0.5f) / scaledWidth
-        val relCenterY = ((minY + maxY) * 0.5f) / scaledHeight
+        val newCenterNormX = (framePoint.x / frameWidth.toFloat()).coerceIn(0f, 1f)
+        val newCenterNormY = (framePoint.y / frameHeight.toFloat()).coerceIn(0f, 1f)
 
-        val frameCenterX = expandedRegion.left + expandedRegion.width * relCenterX
-        val frameCenterY = expandedRegion.top + expandedRegion.height * relCenterY
-
-        val halfW = fallbackSizeRegion.width * 0.5f
-        val halfH = fallbackSizeRegion.height * 0.5f
-        return NormalizedRect(
-            left = frameCenterX - halfW,
-            top = frameCenterY - halfH,
-            right = frameCenterX + halfW,
-            bottom = frameCenterY + halfH,
-        ).clamped()
-    }
-
-    private fun createHighContrastScaledBitmap(
-        source: Bitmap,
-        targetWidth: Int,
-        targetHeight: Int,
-    ): Bitmap {
-        val output = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        val contrastMatrix = ColorMatrix().apply {
-            setSaturation(0f)
-            val contrast = 1.45f
-            val translate = (-0.5f * contrast + 0.5f) * 255f
-            postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f,
-                    ),
-                ),
-            )
-        }
-        val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(contrastMatrix)
-        }
-        canvas.drawBitmap(
-            source,
-            Rect(0, 0, source.width, source.height),
-            Rect(0, 0, targetWidth, targetHeight),
-            paint,
-        )
-        return output
+        val dx = newCenterNormX - referenceRegion.centerX
+        val dy = newCenterNormY - referenceRegion.centerY
+        return dx to dy
     }
 
     fun close() {

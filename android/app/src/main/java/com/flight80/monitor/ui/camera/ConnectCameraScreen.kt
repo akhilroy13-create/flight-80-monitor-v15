@@ -88,7 +88,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.flight80.monitor.calibration.CalibrationTarget
-import com.flight80.monitor.calibration.NormalizedRect
+import com.flight80.monitor.calibration.DisplayLayoutMode
+import com.flight80.monitor.calibration.NormalizedRegion
 import com.flight80.monitor.rtsp.CameraStream
 import com.flight80.monitor.rtsp.RtspConfig
 import com.flight80.monitor.ui.calibration.CalibrationScreen
@@ -145,8 +146,14 @@ fun ConnectCameraRoute(
         onDisconnectClick = viewModel::disconnect,
         onDismissError = viewModel::dismissError,
         onSelectCalibrationTarget = viewModel::selectCalibrationTarget,
+        onToggleCalibrationVisibility = viewModel::toggleCalibrationRegionVisibility,
         onUpdateCalibrationRegion = viewModel::updateDraftRegion,
+        onAdjustRegionRotation = viewModel::adjustDraftRegionRotation,
+        onSetRegionRotation = viewModel::setDraftRegionRotation,
+        onSelectDisplayLayoutMode = viewModel::selectDisplayLayoutMode,
+        onResetCalibrationRegion = viewModel::resetDraftRegion,
         onSaveCalibration = viewModel::saveCalibration,
+        onCancelCalibrationChanges = viewModel::cancelCalibrationChanges,
         onResetCalibrationDraft = viewModel::resetCalibrationDraft,
         onToggleDashboardOverlay = viewModel::toggleDashboardOverlay,
         onAcknowledgeFluidAlert = viewModel::acknowledgeFluidAlert,
@@ -173,8 +180,14 @@ fun Flight80ShellScreen(
     onDisconnectClick: () -> Unit,
     onDismissError: () -> Unit,
     onSelectCalibrationTarget: (CalibrationTarget) -> Unit,
-    onUpdateCalibrationRegion: (CalibrationTarget, NormalizedRect) -> Unit,
+    onToggleCalibrationVisibility: (CalibrationTarget) -> Unit,
+    onUpdateCalibrationRegion: (CalibrationTarget, NormalizedRegion) -> Unit,
+    onAdjustRegionRotation: (CalibrationTarget, Float) -> Unit,
+    onSetRegionRotation: (CalibrationTarget, Float) -> Unit,
+    onSelectDisplayLayoutMode: (DisplayLayoutMode) -> Unit,
+    onResetCalibrationRegion: (CalibrationTarget) -> Unit,
     onSaveCalibration: () -> Unit,
+    onCancelCalibrationChanges: () -> Unit,
     onResetCalibrationDraft: () -> Unit,
     onToggleDashboardOverlay: () -> Unit,
     onAcknowledgeFluidAlert: () -> Unit,
@@ -197,7 +210,7 @@ fun Flight80ShellScreen(
                         Text(
                             text = when (uiState.activeTab) {
                                 MonitorTab.CONNECT -> "Connect Camera • Local Wi-Fi RTSP"
-                                MonitorTab.CALIBRATE -> "Camera Calibration • Baby & Flight-80 Regions"
+                                MonitorTab.CALIBRATE -> "Camera Calibration • Independent Regions & Rotation"
                                 MonitorTab.DASHBOARD -> "Live Monitor • On-Device Visual Assistance"
                                 MonitorTab.FAMILY -> "Family Alerts • Firebase Sync & Parent Pairing"
                             },
@@ -271,9 +284,15 @@ fun Flight80ShellScreen(
                     onAttachPlayerView = onAttachPlayerView,
                     onDetachPlayerView = onDetachPlayerView,
                     onSelectTarget = onSelectCalibrationTarget,
+                    onToggleVisibility = onToggleCalibrationVisibility,
                     onUpdateRegion = onUpdateCalibrationRegion,
+                    onAdjustRotation = onAdjustRegionRotation,
+                    onSetRotation = onSetRegionRotation,
+                    onSelectLayoutMode = onSelectDisplayLayoutMode,
+                    onResetRegion = onResetCalibrationRegion,
                     onSaveCalibration = onSaveCalibration,
-                    onResetDraft = onResetCalibrationDraft,
+                    onCancelChanges = onCancelCalibrationChanges,
+                    onResetAll = onResetCalibrationDraft,
                     onOpenDashboard = { onSelectTab(MonitorTab.DASHBOARD) },
                 )
 
