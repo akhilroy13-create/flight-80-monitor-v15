@@ -3,19 +3,15 @@ package com.flight80.monitor.ui.camera
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
-import android.graphics.Color as AndroidColor
-import android.view.ViewGroup
-import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,10 +27,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CropFree
+import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.SettingsInputAntenna
 import androidx.compose.material.icons.outlined.Videocam
-import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Wifi
@@ -47,6 +45,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -66,6 +67,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -74,22 +79,18 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
+import com.flight80.monitor.calibration.CalibrationTarget
+import com.flight80.monitor.calibration.NormalizedRect
 import com.flight80.monitor.rtsp.CameraStream
 import com.flight80.monitor.rtsp.RtspConfig
+import com.flight80.monitor.ui.calibration.CalibrationScreen
+import com.flight80.monitor.ui.dashboard.MonitoringDashboardScreen
 import com.flight80.monitor.ui.theme.Flight80Colors
 
 @Composable
@@ -109,9 +110,12 @@ fun ConnectCameraRoute(
         viewModel.onStop(isChangingConfigurations = isRotating)
     }
 
-    ConnectCameraScreen(
+    Flight80ShellScreen(
         uiState = uiState,
         player = player,
+        onSelectTab = viewModel::selectTab,
+        onAttachPlayerView = viewModel::attachPlayerView,
+        onDetachPlayerView = viewModel::detachPlayerView,
         onIpAddressChange = viewModel::onIpAddressChange,
         onPortChange = viewModel::onPortChange,
         onUsernameChange = viewModel::onUsernameChange,
@@ -120,14 +124,23 @@ fun ConnectCameraRoute(
         onConnectClick = viewModel::connect,
         onDisconnectClick = viewModel::disconnect,
         onDismissError = viewModel::dismissError,
+        onSelectCalibrationTarget = viewModel::selectCalibrationTarget,
+        onUpdateCalibrationRegion = viewModel::updateDraftRegion,
+        onSaveCalibration = viewModel::saveCalibration,
+        onResetCalibrationDraft = viewModel::resetCalibrationDraft,
+        onToggleDashboardOverlay = viewModel::toggleDashboardOverlay,
+        onAcknowledgeFluidAlert = viewModel::acknowledgeFluidAlert,
     )
 }
 
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ConnectCameraScreen(
+fun Flight80ShellScreen(
     uiState: CameraUiState,
     player: ExoPlayer?,
+    onSelectTab: (MonitorTab) -> Unit,
+    onAttachPlayerView: (PlayerView?) -> Unit,
+    onDetachPlayerView: (PlayerView) -> Unit,
     onIpAddressChange: (String) -> Unit,
     onPortChange: (String) -> Unit,
     onUsernameChange: (String) -> Unit,
@@ -136,10 +149,13 @@ fun ConnectCameraScreen(
     onConnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onDismissError: () -> Unit,
+    onSelectCalibrationTarget: (CalibrationTarget) -> Unit,
+    onUpdateCalibrationRegion: (CalibrationTarget, NormalizedRect) -> Unit,
+    onSaveCalibration: () -> Unit,
+    onResetCalibrationDraft: () -> Unit,
+    onToggleDashboardOverlay: () -> Unit,
+    onAcknowledgeFluidAlert: () -> Unit,
 ) {
-    val focusManager = LocalFocusManager.current
-    var passwordVisible by rememberSaveable { mutableStateOf(false) }
-
     Scaffold(
         containerColor = Flight80Colors.Background,
         topBar = {
@@ -155,7 +171,11 @@ fun ConnectCameraScreen(
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = "Connect Camera • Local Wi-Fi RTSP",
+                            text = when (uiState.activeTab) {
+                                MonitorTab.CONNECT -> "Connect Camera • Local Wi-Fi RTSP"
+                                MonitorTab.CALIBRATE -> "Camera Calibration • Baby & Flight-80 Regions"
+                                MonitorTab.DASHBOARD -> "Live Monitor • On-Device Visual Assistance"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = Flight80Colors.TextMuted,
                         )
@@ -169,61 +189,190 @@ fun ConnectCameraScreen(
                 },
             )
         },
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            LiveVideoPreviewCard(
-                uiState = uiState,
-                player = player,
-            )
-
-            AnimatedVisibility(visible = uiState.errorMessage != null) {
-                uiState.errorMessage?.let { message ->
-                    ErrorMessageCard(
-                        message = message,
-                        onDismiss = onDismissError,
+        bottomBar = {
+            NavigationBar(
+                containerColor = Flight80Colors.Surface,
+                contentColor = Flight80Colors.TextPrimary,
+            ) {
+                MonitorTab.entries.forEach { tab ->
+                    val icon = when (tab) {
+                        MonitorTab.CONNECT -> Icons.Outlined.SettingsInputAntenna
+                        MonitorTab.CALIBRATE -> Icons.Outlined.CropFree
+                        MonitorTab.DASHBOARD -> Icons.Outlined.Dashboard
+                    }
+                    NavigationBarItem(
+                        selected = uiState.activeTab == tab,
+                        onClick = { onSelectTab(tab) },
+                        icon = { Icon(imageVector = icon, contentDescription = tab.label) },
+                        label = { Text(tab.label) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Flight80Colors.Primary,
+                            selectedTextColor = Flight80Colors.Primary,
+                            indicatorColor = Flight80Colors.Primary.copy(alpha = 0.14f),
+                            unselectedIconColor = Flight80Colors.TextMuted,
+                            unselectedTextColor = Flight80Colors.TextMuted,
+                        ),
                     )
                 }
             }
+        },
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .imePadding(),
+        ) {
+            when (uiState.activeTab) {
+                MonitorTab.CONNECT -> ConnectCameraContent(
+                    uiState = uiState,
+                    player = player,
+                    onAttachPlayerView = onAttachPlayerView,
+                    onDetachPlayerView = onDetachPlayerView,
+                    onIpAddressChange = onIpAddressChange,
+                    onPortChange = onPortChange,
+                    onUsernameChange = onUsernameChange,
+                    onPasswordChange = onPasswordChange,
+                    onStreamSelected = onStreamSelected,
+                    onConnectClick = onConnectClick,
+                    onDisconnectClick = onDisconnectClick,
+                    onDismissError = onDismissError,
+                )
 
-            CameraConnectionFormCard(
-                uiState = uiState,
-                passwordVisible = passwordVisible,
-                onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
-                onIpAddressChange = onIpAddressChange,
-                onPortChange = onPortChange,
-                onUsernameChange = onUsernameChange,
-                onPasswordChange = onPasswordChange,
-                onStreamSelected = onStreamSelected,
-                onConnectAction = {
-                    focusManager.clearFocus()
-                    onConnectClick()
-                },
-            )
+                MonitorTab.CALIBRATE -> CalibrationScreen(
+                    uiState = uiState,
+                    player = player,
+                    onAttachPlayerView = onAttachPlayerView,
+                    onDetachPlayerView = onDetachPlayerView,
+                    onSelectTarget = onSelectCalibrationTarget,
+                    onUpdateRegion = onUpdateCalibrationRegion,
+                    onSaveCalibration = onSaveCalibration,
+                    onResetDraft = onResetCalibrationDraft,
+                    onOpenDashboard = { onSelectTab(MonitorTab.DASHBOARD) },
+                )
 
-            ConnectionControlsRow(
-                isConnectEnabled = !uiState.isConnectingOrConnected && uiState.ipAddress.isNotBlank(),
-                isDisconnectEnabled = uiState.isConnectingOrConnected,
-                isConnecting = uiState.status == ConnectionStatus.CONNECTING,
-                onConnectClick = {
-                    focusManager.clearFocus()
-                    onConnectClick()
-                },
-                onDisconnectClick = {
-                    focusManager.clearFocus()
-                    onDisconnectClick()
-                },
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
+                MonitorTab.DASHBOARD -> MonitoringDashboardScreen(
+                    uiState = uiState,
+                    player = player,
+                    onAttachPlayerView = onAttachPlayerView,
+                    onDetachPlayerView = onDetachPlayerView,
+                    onToggleOverlay = onToggleDashboardOverlay,
+                    onOpenCalibration = { onSelectTab(MonitorTab.CALIBRATE) },
+                    onOpenConnect = { onSelectTab(MonitorTab.CONNECT) },
+                    onAcknowledgeFluidAlert = onAcknowledgeFluidAlert,
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun ConnectCameraContent(
+    uiState: CameraUiState,
+    player: ExoPlayer?,
+    onAttachPlayerView: (PlayerView?) -> Unit,
+    onDetachPlayerView: (PlayerView) -> Unit,
+    onIpAddressChange: (String) -> Unit,
+    onPortChange: (String) -> Unit,
+    onUsernameChange: (String) -> Unit,
+    onPasswordChange: (String) -> Unit,
+    onStreamSelected: (CameraStream) -> Unit,
+    onConnectClick: () -> Unit,
+    onDisconnectClick: () -> Unit,
+    onDismissError: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    var passwordVisible by rememberSaveable { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
+            border = BorderStroke(1.dp, Flight80Colors.Border),
+        ) {
+            Column {
+                LiveCameraFeedBox(
+                    uiState = uiState,
+                    player = player,
+                    onAttachPlayerView = onAttachPlayerView,
+                    onDetachPlayerView = onDetachPlayerView,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Flight80Colors.Surface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Videocam,
+                        contentDescription = null,
+                        tint = if (uiState.status == ConnectionStatus.CONNECTED) {
+                            Flight80Colors.Primary
+                        } else {
+                            Flight80Colors.TextMuted
+                        },
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = uiState.previewTargetUrl,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Flight80Colors.TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        AnimatedVisibility(visible = uiState.errorMessage != null) {
+            uiState.errorMessage?.let { message ->
+                ErrorMessageCard(
+                    message = message,
+                    onDismiss = onDismissError,
+                )
+            }
+        }
+
+        CameraConnectionFormCard(
+            uiState = uiState,
+            passwordVisible = passwordVisible,
+            onTogglePasswordVisibility = { passwordVisible = !passwordVisible },
+            onIpAddressChange = onIpAddressChange,
+            onPortChange = onPortChange,
+            onUsernameChange = onUsernameChange,
+            onPasswordChange = onPasswordChange,
+            onStreamSelected = onStreamSelected,
+            onConnectAction = {
+                focusManager.clearFocus()
+                onConnectClick()
+            },
+        )
+
+        ConnectionControlsRow(
+            isConnectEnabled = !uiState.isConnectingOrConnected && uiState.ipAddress.isNotBlank(),
+            isDisconnectEnabled = uiState.isConnectingOrConnected,
+            isConnecting = uiState.status == ConnectionStatus.CONNECTING,
+            onConnectClick = {
+                focusManager.clearFocus()
+                onConnectClick()
+            },
+            onDisconnectClick = {
+                focusManager.clearFocus()
+                onDisconnectClick()
+            },
+        )
+
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
@@ -262,202 +411,6 @@ private fun ConnectionStatusBadge(
                 color = Flight80Colors.TextPrimary,
             )
         }
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun LiveVideoPreviewCard(
-    uiState: CameraUiState,
-    player: ExoPlayer?,
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
-        border = BorderStroke(1.dp, Flight80Colors.Border),
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .background(Flight80Colors.VideoSurface),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (player != null) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            PlayerView(ctx).apply {
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                )
-                                useController = false
-                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                setShutterBackgroundColor(AndroidColor.BLACK)
-                                keepScreenOn = true
-                            }
-                        },
-                        update = { playerView ->
-                            if (playerView.player !== player) {
-                                playerView.player = player
-                            }
-                            playerView.keepScreenOn = uiState.isConnectingOrConnected
-                        },
-                        onRelease = { playerView ->
-                            playerView.keepScreenOn = false
-                            playerView.player = null
-                        },
-                    )
-                }
-
-                when (uiState.status) {
-                    ConnectionStatus.DISCONNECTED -> {
-                        PreviewOverlayMessage(
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.VideocamOff,
-                                    contentDescription = null,
-                                    tint = Flight80Colors.TextMuted,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            },
-                            title = "No active camera stream",
-                            subtitle = "Enter your Imou camera IP and credentials below, then tap Connect.",
-                        )
-                    }
-
-                    ConnectionStatus.CONNECTING, ConnectionStatus.RECONNECTING -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.55f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                modifier = Modifier.padding(horizontal = 24.dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    color = Flight80Colors.Primary,
-                                    strokeWidth = 3.dp,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                                Text(
-                                    text = if (uiState.status == ConnectionStatus.CONNECTING) {
-                                        "Connecting to ${uiState.selectedStream.label}…"
-                                    } else {
-                                        "Buffering ${uiState.selectedStream.label}…"
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = Flight80Colors.TextPrimary,
-                                )
-                            }
-                        }
-                    }
-
-                    ConnectionStatus.ERROR -> {
-                        PreviewOverlayMessage(
-                            icon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = Flight80Colors.Error,
-                                    modifier = Modifier.size(34.dp),
-                                )
-                            },
-                            title = "Stream unavailable",
-                            subtitle = "Check the error message below and tap Connect to retry.",
-                        )
-                    }
-
-                    ConnectionStatus.CONNECTED -> {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(10.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Color.Black.copy(alpha = 0.68f))
-                                .border(1.dp, Flight80Colors.Border, RoundedCornerShape(6.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(Flight80Colors.Connected),
-                            )
-                            Text(
-                                text = if (uiState.hasVideoDimensions) {
-                                    "LIVE • ${uiState.selectedStream.label} • ${uiState.videoWidth}×${uiState.videoHeight}"
-                                } else {
-                                    "LIVE • ${uiState.selectedStream.label}"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = Flight80Colors.TextPrimary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Flight80Colors.Surface)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Videocam,
-                    contentDescription = null,
-                    tint = if (uiState.status == ConnectionStatus.CONNECTED) {
-                        Flight80Colors.Primary
-                    } else {
-                        Flight80Colors.TextMuted
-                    },
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = uiState.previewTargetUrl,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Flight80Colors.TextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PreviewOverlayMessage(
-    icon: @Composable () -> Unit,
-    title: String,
-    subtitle: String,
-) {
-    Column(
-        modifier = Modifier.padding(horizontal = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        icon()
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleMedium,
-            color = Flight80Colors.TextPrimary,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = Flight80Colors.TextMuted,
-        )
     }
 }
 
