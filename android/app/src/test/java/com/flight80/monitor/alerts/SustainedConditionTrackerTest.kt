@@ -31,7 +31,7 @@ class SustainedConditionTrackerTest {
 
         // Normal reading at 8s clears timer cleanly
         val e3 = tracker.evaluate(rule, freshValidatedValue = 95, sampleTimestampEpochMs = 8_000L, nowEpochMs = 8_000L) { "e-${++seq}" }
-        assertEquals(SustainedPhase.IDLE, e3.phase)
+        assertEquals(SustainedPhase.NORMAL, e3.phase)
         assertEquals(0, e3.elapsedViolationSec)
         assertFalse(e3.shouldTriggerNewAlert)
     }
@@ -55,23 +55,23 @@ class SustainedConditionTrackerTest {
 
         // Meets 10s at t = 11_000
         val triggered = tracker.evaluate(rule, 86, 11_000L, 11_000L) { "s-${++seq}" }
-        assertEquals(SustainedPhase.TRIGGERED, triggered.phase)
+        assertEquals(SustainedPhase.ACTIVE_ALERT, triggered.phase)
         assertTrue(triggered.shouldTriggerNewAlert)
         assertEquals("s-1", triggered.activeEventId)
 
         // Continued breach at 15s and 25s stays deduplicated
         val dup = tracker.evaluate(rule, 85, 25_000L, 25_000L) { "s-${++seq}" }
-        assertEquals(SustainedPhase.TRIGGERED, dup.phase)
+        assertEquals(SustainedPhase.ACTIVE_ALERT, dup.phase)
         assertFalse(dup.shouldTriggerNewAlert)
 
         // 1st normal frame is not enough under CONSECUTIVE_NORMAL(2)
         val norm1 = tracker.evaluate(rule, 96, 26_000L, 26_000L) { "s-${++seq}" }
-        assertEquals(SustainedPhase.TRIGGERED, norm1.phase)
+        assertEquals(SustainedPhase.RECOVERING, norm1.phase)
         assertFalse(norm1.didResolveActiveAlert)
 
         // 2nd normal frame resolves cleanly
         val norm2 = tracker.evaluate(rule, 97, 27_000L, 27_000L) { "s-${++seq}" }
-        assertEquals(SustainedPhase.IDLE, norm2.phase)
+        assertEquals(SustainedPhase.NORMAL, norm2.phase)
         assertTrue(norm2.didResolveActiveAlert)
 
         // New breach after recovery starts fresh timer and triggers new event after 10s
@@ -96,7 +96,7 @@ class SustainedConditionTrackerTest {
         resetTracker.evaluate(resetRule, 172, 1_000L, 1_000L) { "p-${++seq}" }
         resetTracker.evaluate(resetRule, 175, 6_000L, 6_000L) { "p-${++seq}" }
         val afterGapReset = resetTracker.evaluate(resetRule, null, 0L, 7_000L) { "p-${++seq}" }
-        assertEquals(SustainedPhase.IDLE, afterGapReset.phase)
+        assertEquals(SustainedPhase.WAITING_FOR_VALID_DATA, afterGapReset.phase)
         assertEquals(0, afterGapReset.elapsedViolationSec)
 
         // Mode B: SUSPEND_TIMER pauses during brief gap <= maxGapSuspendSec, resets if exceeded
@@ -108,12 +108,12 @@ class SustainedConditionTrackerTest {
         suspendTracker.evaluate(suspendRule, 172, 1_000L, 1_000L) { "p-${++seq}" }
         suspendTracker.evaluate(suspendRule, 174, 7_000L, 7_000L) { "p-${++seq}" } // 6s elapsed
         val pausedEval = suspendTracker.evaluate(suspendRule, null, 0L, 9_500L) { "p-${++seq}" } // 2.5s gap <= 5s
-        assertEquals(SustainedPhase.TIMING, pausedEval.phase)
+        assertEquals(SustainedPhase.PAUSED_IN_GAP, pausedEval.phase)
         // Resumes cleanly and adds post-gap breach duration
         val resumed1 = suspendTracker.evaluate(suspendRule, 175, 10_000L, 10_000L) { "p-${++seq}" }
         assertEquals(SustainedPhase.TIMING, resumed1.phase)
         val resumed2 = suspendTracker.evaluate(suspendRule, 176, 14_500L, 14_500L) { "p-${++seq}" }
-        assertEquals(SustainedPhase.TRIGGERED, resumed2.phase)
+        assertEquals(SustainedPhase.ACTIVE_ALERT, resumed2.phase)
         assertTrue(resumed2.shouldTriggerNewAlert)
     }
 
@@ -138,6 +138,6 @@ class SustainedConditionTrackerTest {
         val afterRestart = tracker2.evaluate(rule, 86, 17_000L, 17_000L) { "r-${++seq}" }
         assertNotNull(afterRestart)
         assertTrue(afterRestart.shouldTriggerNewAlert)
-        assertEquals(SustainedPhase.TRIGGERED, afterRestart.phase)
+        assertEquals(SustainedPhase.ACTIVE_ALERT, afterRestart.phase)
     }
 }

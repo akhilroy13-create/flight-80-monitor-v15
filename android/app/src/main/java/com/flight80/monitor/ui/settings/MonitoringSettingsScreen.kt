@@ -467,11 +467,11 @@ private fun SustainedRuleEditorCard(
                     Text(
                         text = "Live state: " + when (liveEval?.phase) {
                             SustainedPhase.TIMING -> "Timing (${liveEval.elapsedViolationSec}/${rule.requiredDurationSec}s)"
-                            SustainedPhase.TRIGGERED -> "Triggered (Active)"
+                            SustainedPhase.ACTIVE_ALERT -> "Triggered (Active)"
                             else -> if (rule.enabled) "Watching" else "Disabled"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (liveEval?.phase == SustainedPhase.TRIGGERED) Flight80Colors.Error else Flight80Colors.TextMuted,
+                        color = if (liveEval?.phase == SustainedPhase.ACTIVE_ALERT) Flight80Colors.Error else Flight80Colors.TextMuted,
                     )
                 }
                 Switch(

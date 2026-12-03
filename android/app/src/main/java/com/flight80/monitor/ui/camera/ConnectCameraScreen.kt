@@ -388,7 +388,7 @@ fun Flight80ShellScreen(
                     onSetCustomRange = onSetCustomHistoryRange,
                     onRefreshHistory = onRefreshHistory,
                     onUpdateRetentionDays = onUpdateRetentionDays,
-                    onPruneOldHistoryNow = onPruneOldHistoryNow,
+                    onPruneOldNow = onPruneOldHistoryNow,
                     onClearHistoryNow = onClearHistoryNow,
                 )
 

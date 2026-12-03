@@ -56,7 +56,7 @@ class BabyMovementAnalyzerTest {
             sensitivity = MovementSensitivity.MEDIUM,
             timestampMs = 3_000L,
         )
-        assertEquals(BabyMovementState.CAMERA_VIBRATION_FILTERED, vibrationObs.state)
+        assertEquals(BabyMovementState.NO_OBSERVABLE_MOVEMENT, vibrationObs.state)
         assertFalse(vibrationObs.shouldNotifyUser)
     }
 

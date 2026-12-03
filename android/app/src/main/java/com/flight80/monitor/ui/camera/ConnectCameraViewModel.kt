@@ -985,7 +985,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                                     pulse = pulseVal,
                                     spo2Status = update.ocr.spo2.validationStatus,
                                     pulseStatus = update.ocr.pulse.validationStatus,
-                                    confidence = avgConfidence,
+                                    trackingConfidence = avgConfidence,
                                 )
                                 viewModelScope.launch(Dispatchers.IO) {
                                     vitalsHistoryRepo.recordSample(sample)
