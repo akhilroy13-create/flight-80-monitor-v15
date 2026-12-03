@@ -13,7 +13,7 @@ class VitalsStatisticsCalculatorTest {
         val t0 = 1_000_000L
         val samples = listOf(
             // Continuous 4s segment: 98, 88 (below 90 limit)
-            VitalsSampleRecord(timestampEpochMs = t0 + 0_000L, spo2 = 98, pulse = 120),
+            VitalsSampleRecord(timestampEpochMs = t0 + 0L, spo2 = 98, pulse = 120),
             VitalsSampleRecord(timestampEpochMs = t0 + 2_000L, spo2 = 88, pulse = 130),
             VitalsSampleRecord(timestampEpochMs = t0 + 4_000L, spo2 = 88, pulse = 140),
             // Missing / invalid sample explicitly rejected (even if someone put 0 in raw struct)

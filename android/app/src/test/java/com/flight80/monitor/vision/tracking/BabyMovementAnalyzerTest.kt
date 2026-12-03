@@ -70,7 +70,12 @@ class BabyMovementAnalyzerTest {
         val largeObs = analyzer.analyzeFrame(
             referenceBabyLuma = base,
             currentBabyLuma = largeShiftGrid,
-            facePose = FacePosePoint(0.55f, 0.55f),
+            facePose = FacePosePoint(
+                centerXNorm = 0.55f,
+                centerYNorm = 0.55f,
+                faceWidthNorm = 0.06f,
+                timestampMs = 1_000L,
+            ),
             faceDetected = true,
             faceInsideCalibratedZone = true,
             globalCameraShiftNorm = 0f,
@@ -86,7 +91,12 @@ class BabyMovementAnalyzerTest {
         var lastRapid = rapidAnalyzer.analyzeFrame(
             referenceBabyLuma = base,
             currentBabyLuma = smallShiftGrid,
-            facePose = FacePosePoint(0.50f, 0.50f),
+            facePose = FacePosePoint(
+                centerXNorm = 0.50f,
+                centerYNorm = 0.50f,
+                faceWidthNorm = 0.06f,
+                timestampMs = 100L,
+            ),
             faceDetected = true,
             faceInsideCalibratedZone = true,
             globalCameraShiftNorm = 0f,
@@ -101,7 +111,12 @@ class BabyMovementAnalyzerTest {
             lastRapid = rapidAnalyzer.analyzeFrame(
                 referenceBabyLuma = prev,
                 currentBabyLuma = curr,
-                facePose = FacePosePoint(0.50f + i * 0.01f, 0.50f),
+                facePose = FacePosePoint(
+                    centerXNorm = 0.50f + i * 0.01f,
+                    centerYNorm = 0.50f,
+                    faceWidthNorm = 0.06f,
+                    timestampMs = 100L + i * 700L,
+                ),
                 faceDetected = true,
                 faceInsideCalibratedZone = true,
                 globalCameraShiftNorm = 0f,
@@ -117,7 +132,12 @@ class BabyMovementAnalyzerTest {
         val outsideObs = rapidAnalyzer.analyzeFrame(
             referenceBabyLuma = base,
             currentBabyLuma = base,
-            facePose = FacePosePoint(0.95f, 0.95f),
+            facePose = FacePosePoint(
+                centerXNorm = 0.95f,
+                centerYNorm = 0.95f,
+                faceWidthNorm = 0.06f,
+                timestampMs = 9_000L,
+            ),
             faceDetected = true,
             faceInsideCalibratedZone = false,
             globalCameraShiftNorm = 0f,

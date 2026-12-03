@@ -1,11 +1,12 @@
 package com.flight80.monitor.alerts
 
+import com.flight80.monitor.calibration.CalibrationConfig
 import com.flight80.monitor.vision.fluid.FluidChangeDetector
 import com.flight80.monitor.vision.fluid.FluidDetectionResult
 import com.flight80.monitor.vision.ocr.MetricReadingState
 import com.flight80.monitor.vision.ocr.OcrSnapshot
 import com.flight80.monitor.vision.ocr.OcrValidationStatus
-import com.flight80.monitor.vision.tracking.TrackingRegionState
+import com.flight80.monitor.vision.tracking.RegionTrackingState
 import com.flight80.monitor.vision.tracking.TrackingSnapshot
 import com.flight80.monitor.vision.tracking.TrackingStatus
 import org.junit.Assert.assertEquals
@@ -20,7 +21,10 @@ class AlertManagerTest {
     @Test
     fun unsetThresholdsDoNotInventMedicalAlerts() {
         var seq = 0
-        val manager = AlertManager { "evt-${++seq}" }
+        val manager = AlertManager(
+            idGenerator = { "evt-${++seq}" },
+            sustainedTracker = SustainedConditionTracker(),
+        )
         val now = 100_000L
 
         val ocr = OcrSnapshot(
@@ -67,7 +71,10 @@ class AlertManagerTest {
     @Test
     fun partialUnconfirmedOrStaleOcrReadingsAndTrackingLossNeverTriggerFalsePhysiologicalAlerts() {
         var seq = 0
-        val manager = AlertManager { "evt-${++seq}" }
+        val manager = AlertManager(
+            idGenerator = { "evt-${++seq}" },
+            sustainedTracker = SustainedConditionTracker(),
+        )
         val now = 500_000L
         val thresholds = AlertThresholds(
             spo2WarningBelow = 95,
@@ -119,9 +126,11 @@ class AlertManagerTest {
             ),
         )
         val lostTracking = TrackingSnapshot(
-            oximeter = TrackingRegionState(
-                targetLabel = "Oximeter",
+            oximeter = RegionTrackingState(
                 status = TrackingStatus.RECALIBRATION_NEEDED,
+                activeRegion = CalibrationConfig.DEFAULT_OXIMETER_REGION,
+                rotatedRegion = CalibrationConfig.DEFAULT_OXIMETER,
+                detail = "Oximeter display tracking lost",
             ),
         )
         repeat(2) { step ->
@@ -155,7 +164,10 @@ class AlertManagerTest {
     @Test
     fun activeEpisodeDeduplicationStopsDuplicateSpamUntilRecoveryAndRecurrence() {
         var counter = 0
-        val manager = AlertManager { "uuid-${++counter}" }
+        val manager = AlertManager(
+            idGenerator = { "uuid-${++counter}" },
+            sustainedTracker = SustainedConditionTracker(),
+        )
         val now = 900_000L
         val thresholds = AlertThresholds(
             spo2WarningBelow = 94,
@@ -309,7 +321,10 @@ class AlertManagerTest {
     @Test
     fun disablingIndividualMonitorsSilencesThemWithoutAffectingOtherActiveSensors() {
         var seq = 0
-        val manager = AlertManager { "evt-${++seq}" }
+        val manager = AlertManager(
+            idGenerator = { "evt-${++seq}" },
+            sustainedTracker = SustainedConditionTracker(),
+        )
         val now = 200_000L
         val thresholds = AlertThresholds(
             spo2WarningBelow = 95,
