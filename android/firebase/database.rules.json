@@ -1,0 +1,118 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "userFamilies": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$familyId": {
+          ".write": "auth != null && auth.uid === $uid && ( !newData.exists() || (root.child('families').child($familyId).child('members').child($uid).exists() && newData.child('role').val() === root.child('families').child($familyId).child('members').child($uid).child('role').val()) )",
+          ".validate": "!newData.exists() || (newData.hasChildren(['role', 'joinedAt']) && (newData.child('role').val() === 'parent' || newData.child('role').val() === 'monitor_device') && newData.child('joinedAt').isNumber())"
+        }
+      }
+    },
+
+    "familyPrivateTokens": {
+      ".read": false,
+      ".write": false,
+      "$familyId": {
+        "$uid": {
+          ".read": "auth != null && auth.uid === $uid && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$deviceId": {
+            ".write": "auth != null && auth.uid === $uid && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+            ".validate": "!newData.exists() || (newData.hasChildren(['token', 'uid', 'deviceId', 'role', 'platform', 'updatedAt']) && newData.child('uid').val() === $uid && newData.child('deviceId').val() === $deviceId && newData.child('token').isString() && newData.child('token').val().length >= 20 && newData.child('platform').val() === 'android' && newData.child('updatedAt').isNumber())"
+          }
+        }
+      }
+    },
+
+    "familyDevicePrivate": {
+      ".read": false,
+      ".write": false,
+      "$familyId": {
+        "$ownerUid": {
+          ".read": "auth != null && auth.uid === $ownerUid && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$deviceId": {
+            ".write": "auth != null && auth.uid === $ownerUid && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+            ".validate": "!newData.exists() || (newData.hasChildren(['deviceId', 'ownerUid', 'updatedAt']) && newData.child('deviceId').val() === $deviceId && newData.child('ownerUid').val() === $ownerUid && newData.child('updatedAt').isNumber())"
+          }
+        }
+      }
+    },
+
+    "families": {
+      "$familyId": {
+        "meta": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          ".write": "auth != null && ( (!data.exists() && !root.child('families').child($familyId).exists() && newData.child('createdByUid').val() === auth.uid) || (data.exists() && root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent' && newData.exists() && newData.child('createdByUid').val() === data.child('createdByUid').val() && newData.child('familyId').val() === data.child('familyId').val()) )",
+          ".validate": "newData.hasChildren(['familyId', 'familyName', 'createdByUid', 'createdAt', 'maxParents', 'maxMonitorDevices']) && newData.child('familyId').val() === $familyId && newData.child('familyName').isString() && newData.child('familyName').val().length >= 2 && newData.child('familyName').val().length <= 64 && newData.child('createdAt').isNumber() && newData.child('maxParents').val() === 2 && newData.child('maxMonitorDevices').val() === 1"
+        },
+
+        "members": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$uid": {
+            ".write": "auth != null && ( (!root.child('families').child($familyId).child('members').exists() && auth.uid === $uid && newData.exists() && newData.child('role').val() === 'parent') || (root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent' && (!newData.exists() || auth.uid === $uid)) )",
+            ".validate": "!newData.exists() || (newData.hasChildren(['uid', 'email', 'displayName', 'role', 'joinedAt']) && newData.child('uid').val() === $uid && newData.child('email').isString() && newData.child('displayName').isString() && (newData.child('role').val() === 'parent' || newData.child('role').val() === 'monitor_device') && newData.child('joinedAt').isNumber())"
+          }
+        },
+
+        "devices": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$deviceId": {
+            ".write": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists() && ( (!data.exists() && newData.exists() && newData.child('ownerUid').val() === auth.uid && (newData.child('deviceRole').val() === 'parent_phone' || root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent')) || (data.exists() && newData.exists() && data.child('ownerUid').val() === auth.uid && newData.child('ownerUid').val() === auth.uid && (newData.child('deviceRole').val() === 'parent_phone' || root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent')) || (data.exists() && newData.exists() && root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent' && data.child('deviceRole').val() === 'monitor_tablet' && newData.child('ownerUid').val() === data.child('ownerUid').val() && newData.child('deviceRole').val() === 'monitor_tablet' && newData.child('deviceName').val() === data.child('deviceName').val() && newData.child('registeredAt').val() === data.child('registeredAt').val() && newData.child('active').val() === false) )",
+            ".validate": "!newData.exists() || (newData.hasChildren(['deviceId', 'ownerUid', 'deviceName', 'deviceRole', 'registeredAt', 'active']) && newData.child('deviceId').val() === $deviceId && root.child('families').child($familyId).child('members').child(newData.child('ownerUid').val()).exists() && newData.child('deviceName').isString() && newData.child('deviceName').val().length >= 2 && newData.child('deviceName').val().length <= 64 && (newData.child('deviceRole').val() === 'monitor_tablet' || newData.child('deviceRole').val() === 'parent_phone') && newData.child('registeredAt').isNumber() && newData.child('active').isBoolean())"
+          }
+        },
+
+        "heartbeat": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$deviceId": {
+            ".write": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists() && root.child('families').child($familyId).child('devices').child($deviceId).child('active').val() === true && root.child('families').child($familyId).child('devices').child($deviceId).child('ownerUid').val() === auth.uid && root.child('families').child($familyId).child('devices').child($deviceId).child('deviceRole').val() === 'monitor_tablet'",
+            ".validate": "newData.hasChildren(['deviceId', 'ownerUid', 'lastSeenEpochMs', 'appVersion', 'monitoringStatus', 'cameraConnectionState', 'lastValidOcrTimestampMs', 'pendingSyncCount', 'connectivityStatus']) && newData.child('deviceId').val() === $deviceId && newData.child('ownerUid').val() === auth.uid && newData.child('lastSeenEpochMs').isNumber() && newData.child('pendingSyncCount').isNumber()"
+          }
+        },
+
+        "alerts": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          ".indexOn": ["createdAtEpochMs", "priority", "acknowledged"],
+          "$eventId": {
+            ".write": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists() && !data.exists() && newData.exists() && root.child('families').child($familyId).child('devices').child(newData.child('deviceId').val()).child('active').val() === true && root.child('families').child($familyId).child('devices').child(newData.child('deviceId').val()).child('ownerUid').val() === auth.uid && root.child('families').child($familyId).child('devices').child(newData.child('deviceId').val()).child('deviceRole').val() === 'monitor_tablet' && newData.child('deviceOwnerUid').val() === auth.uid && newData.child('acknowledged').val() === false && !newData.child('notificationStatus').exists() && !newData.child('ackHistory').exists() && !newData.child('acknowledgements').exists()",
+            ".validate": "newData.hasChildren(['eventId', 'familyId', 'deviceId', 'deviceOwnerUid', 'category', 'priority', 'title', 'description', 'createdAtEpochMs', 'sourceTimestampEpochMs', 'acknowledged']) && newData.child('eventId').val() === $eventId && newData.child('familyId').val() === $familyId && newData.child('createdAtEpochMs').isNumber() && newData.child('sourceTimestampEpochMs').isNumber() && newData.child('acknowledged').val() === false",
+            "notificationStatus": {
+              ".write": false
+            }
+          }
+        },
+
+        "alertAcknowledgements": {
+          ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+          "$eventId": {
+            ".indexOn": ["acknowledgedAtEpochMs", "uid"],
+            "$ackId": {
+              ".write": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).child('role').val() === 'parent' && root.child('families').child($familyId).child('alerts').child($eventId).exists() && !data.exists() && newData.exists() && newData.child('uid').val() === auth.uid",
+              ".validate": "newData.hasChildren(['ackId', 'uid', 'displayName', 'acknowledgedAtEpochMs']) && newData.child('ackId').val() === $ackId && newData.child('uid').val() === auth.uid && newData.child('displayName').isString() && newData.child('displayName').val().length >= 1 && newData.child('displayName').val().length <= 64 && newData.child('acknowledgedAtEpochMs').isNumber()"
+            }
+          }
+        },
+
+        "notificationDeliveries": {
+          "$eventId": {
+            ".read": "auth != null && root.child('families').child($familyId).child('members').child(auth.uid).exists()",
+            ".write": false
+          }
+        }
+      }
+    },
+
+    "invitations": {
+      ".read": false,
+      ".write": false
+    },
+
+    "inviteAttempts": {
+      ".read": false,
+      ".write": false
+    }
+  }
+}

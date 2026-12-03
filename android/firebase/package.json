@@ -1,0 +1,14 @@
+{
+  "name": "flight80-monitor-firebase-rules-tests",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Firebase Realtime Database Security Rules Emulator tests for Flight-80 Monitor.",
+  "scripts": {
+    "test": "node --test tests/database.rules.test.mjs"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^4.0.1",
+    "firebase": "^11.4.0"
+  }
+}
