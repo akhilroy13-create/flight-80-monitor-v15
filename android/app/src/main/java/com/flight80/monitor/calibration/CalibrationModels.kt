@@ -228,7 +228,7 @@ data class CalibrationConfig(
     val oximeter: NormalizedRegion = DEFAULT_OXIMETER,
     val spo2: NormalizedRegion = DEFAULT_SPO2,
     val pulse: NormalizedRegion = DEFAULT_PULSE,
-    val displayLayoutMode: DisplayLayoutMode = DisplayLayoutMode.VERTICAL,
+    val displayLayoutMode: DisplayLayoutMode = DisplayLayoutMode.HORIZONTAL,
     val isCalibrated: Boolean = false,
     val updatedAtEpochMs: Long = 0L,
 ) {
@@ -445,7 +445,21 @@ data class CalibrationConfig(
             right = 0.93f,
             bottom = 0.76f,
         )
-        // Legacy relative sub-region defaults preserved for v1 migration & existing unit tests
+        // Horizontal sub-region defaults (first-run default layout: SpO2 left, Pulse right)
+        val DEFAULT_HORIZONTAL_SPO2_SUB_REGION = NormalizedRect(
+            left = 0.04f,
+            top = 0.08f,
+            right = 0.48f,
+            bottom = 0.92f,
+        )
+        val DEFAULT_HORIZONTAL_PULSE_SUB_REGION = NormalizedRect(
+            left = 0.52f,
+            top = 0.08f,
+            right = 0.96f,
+            bottom = 0.92f,
+        )
+
+        // Legacy vertical relative sub-region defaults preserved for v1 migration & existing unit tests
         val DEFAULT_SPO2_SUB_REGION = NormalizedRect(
             left = 0.05f,
             top = 0.06f,
@@ -471,13 +485,13 @@ data class CalibrationConfig(
         )
         val DEFAULT_SPO2 = NormalizedRegion.fromRect(
             regionId = CalibrationTarget.SPO2.regionId,
-            rect = DEFAULT_OXIMETER_REGION.resolveSubRegion(DEFAULT_SPO2_SUB_REGION),
-            rotationDegrees = 0f,
+            rect = DEFAULT_OXIMETER_REGION.resolveSubRegion(DEFAULT_HORIZONTAL_SPO2_SUB_REGION),
+            rotationDegrees = DEFAULT_OXIMETER.rotationDegrees,
         )
         val DEFAULT_PULSE = NormalizedRegion.fromRect(
             regionId = CalibrationTarget.PULSE.regionId,
-            rect = DEFAULT_OXIMETER_REGION.resolveSubRegion(DEFAULT_PULSE_SUB_REGION),
-            rotationDegrees = 0f,
+            rect = DEFAULT_OXIMETER_REGION.resolveSubRegion(DEFAULT_HORIZONTAL_PULSE_SUB_REGION),
+            rotationDegrees = DEFAULT_OXIMETER.rotationDegrees,
         )
 
         fun inferLayoutMode(

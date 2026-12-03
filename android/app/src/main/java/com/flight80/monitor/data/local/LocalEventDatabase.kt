@@ -5,12 +5,14 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertClassification
 import com.flight80.monitor.alerts.AlertPriority
 import com.flight80.monitor.alerts.NotificationDeliveryState
 import com.flight80.monitor.alerts.SharedAlertRecord
 import com.flight80.monitor.alerts.SyncStatus
+import com.flight80.monitor.vision.ocr.OcrValidationStatus
 
-private class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
+internal class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
     context.applicationContext,
     DATABASE_NAME,
     null,
@@ -39,7 +41,13 @@ private class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
                 acknowledged_by_uid TEXT,
                 acknowledged_by_name TEXT,
                 acknowledged_at_ms INTEGER,
-                db_synced INTEGER NOT NULL DEFAULT 0
+                db_synced INTEGER NOT NULL DEFAULT 0,
+                classification TEXT NOT NULL DEFAULT 'PHYSIOLOGICAL',
+                metric_name TEXT,
+                observed_value_text TEXT,
+                threshold_text TEXT,
+                duration_seconds INTEGER NOT NULL DEFAULT 0,
+                condition_key TEXT
             )
             """.trimIndent(),
         )
@@ -53,25 +61,28 @@ private class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent(),
         )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS vitals_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_ms INTEGER NOT NULL,
+                spo2 INTEGER,
+                pulse INTEGER,
+                spo2_status TEXT NOT NULL,
+                pulse_status TEXT NOT NULL,
+                source TEXT NOT NULL,
+                confidence REAL NOT NULL DEFAULT 1.0
+            )
+            """.trimIndent(),
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_vitals_history_ts ON vitals_history(timestamp_ms)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
         if (oldVersion < 2) {
-            val hasDbSynced = db.rawQuery("PRAGMA table_info(alert_queue)", null).use { cursor ->
-                val nameIdx = cursor.getColumnIndex("name")
-                var found = false
-                while (cursor.moveToNext()) {
-                    if (nameIdx >= 0 && cursor.getString(nameIdx) == "db_synced") {
-                        found = true
-                        break
-                    }
-                }
-                found
-            }
-            if (!hasDbSynced) {
-                db.execSQL("ALTER TABLE alert_queue ADD COLUMN db_synced INTEGER NOT NULL DEFAULT 0")
-            }
+            addColumnIfMissing(db, "alert_queue", "db_synced", "INTEGER NOT NULL DEFAULT 0")
             db.execSQL(
                 """
                 UPDATE alert_queue
@@ -80,11 +91,49 @@ private class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
                 """.trimIndent(),
             )
         }
+        if (oldVersion < 3) {
+            addColumnIfMissing(db, "alert_queue", "classification", "TEXT NOT NULL DEFAULT 'PHYSIOLOGICAL'")
+            addColumnIfMissing(db, "alert_queue", "metric_name", "TEXT")
+            addColumnIfMissing(db, "alert_queue", "observed_value_text", "TEXT")
+            addColumnIfMissing(db, "alert_queue", "threshold_text", "TEXT")
+            addColumnIfMissing(db, "alert_queue", "duration_seconds", "INTEGER NOT NULL DEFAULT 0")
+            addColumnIfMissing(db, "alert_queue", "condition_key", "TEXT")
+        }
+    }
+
+    private fun addColumnIfMissing(
+        db: SQLiteDatabase,
+        table: String,
+        column: String,
+        definition: String,
+    ) {
+        val exists = db.rawQuery("PRAGMA table_info($table)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            var found = false
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == column) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $table ADD COLUMN $column $definition")
+        }
     }
 
     companion object {
         private const val DATABASE_NAME = "flight80_offline_queue.db"
-        private const val DATABASE_VERSION = 2
+        private const val DATABASE_VERSION = 3
+
+        @Volatile
+        private var sharedInstance: Flight80SqliteHelper? = null
+
+        fun getInstance(context: Context): Flight80SqliteHelper =
+            sharedInstance ?: synchronized(this) {
+                sharedInstance ?: Flight80SqliteHelper(context).also { sharedInstance = it }
+            }
     }
 }
 
@@ -93,7 +142,7 @@ private class Flight80SqliteHelper(context: Context) : SQLiteOpenHelper(
  * Survives app restarts, process kills, sign-outs, and tablet reboots without external dependencies.
  */
 class SqliteEventQueueStore private constructor(context: Context) : LocalEventQueueStore {
-    private val dbHelper = Flight80SqliteHelper(context)
+    private val dbHelper = Flight80SqliteHelper.getInstance(context)
 
     @Synchronized
     override fun enqueueIfAbsent(record: SharedAlertRecord): Boolean {
@@ -119,6 +168,12 @@ class SqliteEventQueueStore private constructor(context: Context) : LocalEventQu
             put("acknowledged_by_name", record.acknowledgedByName)
             put("acknowledged_at_ms", record.acknowledgedAtEpochMs)
             put("db_synced", if (record.dbSynced) 1 else 0)
+            put("classification", record.classification.name)
+            put("metric_name", record.metricName)
+            put("observed_value_text", record.observedValueText)
+            put("threshold_text", record.thresholdText)
+            put("duration_seconds", record.durationSeconds)
+            put("condition_key", record.conditionKey)
         }
         val rowId = db.insertWithOnConflict("alert_queue", null, values, SQLiteDatabase.CONFLICT_IGNORE)
         return rowId != -1L
@@ -334,7 +389,6 @@ class SqliteEventQueueStore private constructor(context: Context) : LocalEventQu
             values,
             SQLiteDatabase.CONFLICT_IGNORE,
         )
-        // Prune very old dedup rows beyond 500 entries
         db.execSQL(
             """
             DELETE FROM displayed_notifications
@@ -350,20 +404,32 @@ class SqliteEventQueueStore private constructor(context: Context) : LocalEventQu
 
     private fun readRecord(c: android.database.Cursor): SharedAlertRecord {
         fun idx(col: String) = c.getColumnIndexOrThrow(col)
+        fun optString(col: String): String? {
+            val i = c.getColumnIndex(col)
+            return if (i >= 0 && !c.isNull(i)) c.getString(i) else null
+        }
+
         val catName = c.getString(idx("category"))
+        val category = runCatching { AlertCategory.valueOf(catName) }
+            .getOrDefault(AlertCategory.MONITORING_PROCESSING_FAILURE)
         val prioName = c.getString(idx("priority"))
         val syncName = c.getString(idx("sync_status"))
         val notifName = c.getString(idx("notification_state"))
         val dbSyncedCol = c.getColumnIndex("db_synced")
         val dbSynced = if (dbSyncedCol >= 0) c.getInt(dbSyncedCol) == 1 else false
+        val classCol = optString("classification")
+        val classification = classCol?.let {
+            runCatching { AlertClassification.valueOf(it) }.getOrNull()
+        } ?: category.classification
+        val durCol = c.getColumnIndex("duration_seconds")
+        val durationSec = if (durCol >= 0) c.getInt(durCol) else 0
 
         return SharedAlertRecord(
             eventId = c.getString(idx("event_id")),
             familyId = c.getString(idx("family_id")),
             deviceId = c.getString(idx("device_id")),
             deviceOwnerUid = c.getString(idx("device_owner_uid")),
-            category = runCatching { AlertCategory.valueOf(catName) }
-                .getOrDefault(AlertCategory.MONITORING_PROCESSING_FAILURE),
+            category = category,
             priority = runCatching { AlertPriority.valueOf(prioName) }
                 .getOrDefault(AlertPriority.WARNING),
             title = c.getString(idx("title")),
@@ -382,6 +448,12 @@ class SqliteEventQueueStore private constructor(context: Context) : LocalEventQu
             acknowledgedByName = c.getString(idx("acknowledged_by_name")),
             acknowledgedAtEpochMs = if (c.isNull(idx("acknowledged_at_ms"))) null else c.getLong(idx("acknowledged_at_ms")),
             dbSynced = dbSynced,
+            classification = classification,
+            metricName = optString("metric_name"),
+            observedValueText = optString("observed_value_text"),
+            thresholdText = optString("threshold_text"),
+            durationSeconds = durationSec,
+            conditionKey = optString("condition_key") ?: category.name,
         )
     }
 
@@ -392,6 +464,96 @@ class SqliteEventQueueStore private constructor(context: Context) : LocalEventQu
         fun getInstance(context: Context): SqliteEventQueueStore =
             instance ?: synchronized(this) {
                 instance ?: SqliteEventQueueStore(context).also { instance = it }
+            }
+    }
+}
+
+/**
+ * Durable SQLite-backed store for validated SpO2 and Pulse OCR samples used by Trends graphs
+ * and summary statistics. Missing periods remain absent (never zeroed or interpolated).
+ */
+class SqliteVitalsHistoryRepository private constructor(context: Context) : VitalsHistoryRepository {
+    private val dbHelper = Flight80SqliteHelper.getInstance(context)
+
+    @Synchronized
+    override fun recordSample(sample: VitalsSampleRecord): Boolean {
+        if (sample.validSpo2 == null && sample.validPulse == null) return false
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            put("timestamp_ms", sample.timestampEpochMs)
+            if (sample.validSpo2 != null) put("spo2", sample.validSpo2) else putNull("spo2")
+            if (sample.validPulse != null) put("pulse", sample.validPulse) else putNull("pulse")
+            put("spo2_status", sample.spo2Status.name)
+            put("pulse_status", sample.pulseStatus.name)
+            put("source", sample.source)
+            put("confidence", sample.trackingConfidence)
+        }
+        return db.insert("vitals_history", null, values) != -1L
+    }
+
+    @Synchronized
+    override fun queryRange(startMs: Long, endMs: Long, maxSamples: Int): List<VitalsSampleRecord> {
+        val db = dbHelper.readableDatabase
+        val cursor = db.rawQuery(
+            """
+            SELECT id, timestamp_ms, spo2, pulse, spo2_status, pulse_status, source, confidence
+            FROM vitals_history
+            WHERE timestamp_ms BETWEEN ? AND ?
+            ORDER BY timestamp_ms ASC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(startMs.toString(), endMs.toString(), maxSamples.toString()),
+        )
+        return cursor.use { c ->
+            buildList {
+                while (c.moveToNext()) {
+                    val spo2Idx = 2
+                    val pulseIdx = 3
+                    add(
+                        VitalsSampleRecord(
+                            id = c.getLong(0),
+                            timestampEpochMs = c.getLong(1),
+                            spo2 = if (c.isNull(spo2Idx)) null else c.getInt(spo2Idx),
+                            pulse = if (c.isNull(pulseIdx)) null else c.getInt(pulseIdx),
+                            spo2Status = runCatching { OcrValidationStatus.valueOf(c.getString(4)) }
+                                .getOrDefault(OcrValidationStatus.NO_DIGITS),
+                            pulseStatus = runCatching { OcrValidationStatus.valueOf(c.getString(5)) }
+                                .getOrDefault(OcrValidationStatus.NO_DIGITS),
+                            source = c.getString(6).orEmpty(),
+                            trackingConfidence = c.getFloat(7),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    override fun pruneOlderThan(cutoffEpochMs: Long): Int {
+        val db = dbHelper.writableDatabase
+        return db.delete("vitals_history", "timestamp_ms < ?", arrayOf(cutoffEpochMs.toString()))
+    }
+
+    @Synchronized
+    override fun clearAll(): Int {
+        val db = dbHelper.writableDatabase
+        return db.delete("vitals_history", null, null)
+    }
+
+    @Synchronized
+    override fun totalCount(): Int {
+        val db = dbHelper.readableDatabase
+        val cursor = db.rawQuery("SELECT COUNT(*) FROM vitals_history", null)
+        return cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    companion object {
+        @Volatile
+        private var instance: SqliteVitalsHistoryRepository? = null
+
+        fun getInstance(context: Context): SqliteVitalsHistoryRepository =
+            instance ?: synchronized(this) {
+                instance ?: SqliteVitalsHistoryRepository(context).also { instance = it }
             }
     }
 }

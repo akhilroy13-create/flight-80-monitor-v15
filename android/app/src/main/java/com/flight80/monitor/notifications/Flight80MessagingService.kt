@@ -41,6 +41,7 @@ class Flight80MessagingService : FirebaseMessagingService() {
                 alert = parsed,
                 soundEnabled = prefs.thresholds.soundEnabled,
                 vibrationEnabled = prefs.thresholds.vibrationEnabled,
+                soundPreferences = prefs.soundPreferences,
             )
         }
     }

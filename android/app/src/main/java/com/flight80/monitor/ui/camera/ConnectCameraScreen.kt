@@ -32,7 +32,9 @@ import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SettingsInputAntenna
+import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -87,9 +89,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.flight80.monitor.alerts.ActiveConditionRecord
+import com.flight80.monitor.alerts.AlertNotificationGroup
+import com.flight80.monitor.alerts.AlertSoundPreset
+import com.flight80.monitor.alerts.AlertThresholds
+import com.flight80.monitor.alerts.MonitoringFeatureSettings
+import com.flight80.monitor.alerts.NotificationSoundConfig
+import com.flight80.monitor.alerts.SustainedRuleSet
 import com.flight80.monitor.calibration.CalibrationTarget
 import com.flight80.monitor.calibration.DisplayLayoutMode
 import com.flight80.monitor.calibration.NormalizedRegion
+import com.flight80.monitor.data.local.HistoryTimeRangePreset
 import com.flight80.monitor.rtsp.CameraStream
 import com.flight80.monitor.rtsp.RtspConfig
 import com.flight80.monitor.ui.calibration.CalibrationScreen
@@ -97,7 +107,10 @@ import com.flight80.monitor.ui.dashboard.MonitoringDashboardScreen
 import com.flight80.monitor.ui.family.FamilyHubScreen
 import com.flight80.monitor.ui.family.FamilyUiState
 import com.flight80.monitor.ui.family.FamilyViewModel
+import com.flight80.monitor.ui.settings.MonitoringSettingsScreen
 import com.flight80.monitor.ui.theme.Flight80Colors
+import com.flight80.monitor.ui.trends.TrendsScreen
+import androidx.compose.ui.unit.sp
 
 @Composable
 fun ConnectCameraRoute(
@@ -158,6 +171,22 @@ fun ConnectCameraRoute(
         onToggleDashboardOverlay = viewModel::toggleDashboardOverlay,
         onAcknowledgeFluidAlert = viewModel::acknowledgeFluidAlert,
         onSilenceLocalAlarm = viewModel::silenceLocalAlarm,
+        onOpenConditionDetails = viewModel::openConditionDetails,
+        onCloseConditionDetails = viewModel::closeConditionDetails,
+        onAcknowledgeConditionLocally = viewModel::acknowledgeConditionLocally,
+        onDismissConditionBanner = viewModel::dismissConditionBanner,
+        onUpdateFeatureSettings = viewModel::updateFeatureSettings,
+        onSaveImmediateThresholds = viewModel::saveImmediateThresholds,
+        onSaveSustainedRules = viewModel::saveSustainedRules,
+        onUpdateSoundConfig = viewModel::updateSoundConfig,
+        onPreviewSound = viewModel::previewSound,
+        onOpenChannelSettings = viewModel::openSystemChannelSettings,
+        onSelectHistoryPreset = viewModel::selectHistoryPreset,
+        onSetCustomHistoryRange = viewModel::setCustomHistoryRange,
+        onRefreshHistory = viewModel::refreshHistory,
+        onUpdateRetentionDays = viewModel::updateHistoryRetentionDays,
+        onPruneOldHistoryNow = viewModel::pruneOldHistoryNow,
+        onClearHistoryNow = viewModel::clearHistoryNow,
     )
 }
 
@@ -192,6 +221,22 @@ fun Flight80ShellScreen(
     onToggleDashboardOverlay: () -> Unit,
     onAcknowledgeFluidAlert: () -> Unit,
     onSilenceLocalAlarm: () -> Unit,
+    onOpenConditionDetails: (ActiveConditionRecord) -> Unit,
+    onCloseConditionDetails: () -> Unit,
+    onAcknowledgeConditionLocally: (String) -> Unit,
+    onDismissConditionBanner: (String) -> Unit,
+    onUpdateFeatureSettings: ((MonitoringFeatureSettings) -> MonitoringFeatureSettings) -> Unit,
+    onSaveImmediateThresholds: (AlertThresholds) -> Unit,
+    onSaveSustainedRules: (SustainedRuleSet) -> Unit,
+    onUpdateSoundConfig: (AlertNotificationGroup, NotificationSoundConfig) -> Unit,
+    onPreviewSound: (AlertSoundPreset, Boolean) -> Unit,
+    onOpenChannelSettings: (AlertNotificationGroup) -> Unit,
+    onSelectHistoryPreset: (HistoryTimeRangePreset) -> Unit,
+    onSetCustomHistoryRange: (Long, Long) -> Unit,
+    onRefreshHistory: () -> Unit,
+    onUpdateRetentionDays: (Int) -> Unit,
+    onPruneOldHistoryNow: () -> Unit,
+    onClearHistoryNow: () -> Unit,
 ) {
     Scaffold(
         containerColor = Flight80Colors.Background,
@@ -212,7 +257,9 @@ fun Flight80ShellScreen(
                                 MonitorTab.CONNECT -> "Connect Camera • Local Wi-Fi RTSP"
                                 MonitorTab.CALIBRATE -> "Camera Calibration • Independent Regions & Rotation"
                                 MonitorTab.DASHBOARD -> "Live Monitor • On-Device Visual Assistance"
-                                MonitorTab.FAMILY -> "Family Alerts • Firebase Sync & Parent Pairing"
+                                MonitorTab.TRENDS -> "Vitals Trends • Recorded History & Coverage"
+                                MonitorTab.FAMILY -> "Family Alerts • Setup Wizard & Parent Sync"
+                                MonitorTab.SETTINGS -> "Settings • Sensors, Sustained Rules & Sounds"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = Flight80Colors.TextMuted,
@@ -220,9 +267,20 @@ fun Flight80ShellScreen(
                     }
                 },
                 actions = {
+                    IconButton(onClick = { onSelectTab(MonitorTab.SETTINGS) }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Open Monitoring Settings",
+                            tint = if (uiState.activeTab == MonitorTab.SETTINGS) {
+                                Flight80Colors.Primary
+                            } else {
+                                Flight80Colors.TextMuted
+                            },
+                        )
+                    }
                     ConnectionStatusBadge(
                         status = uiState.status,
-                        modifier = Modifier.padding(end = 16.dp),
+                        modifier = Modifier.padding(end = 12.dp),
                     )
                 },
             )
@@ -232,18 +290,28 @@ fun Flight80ShellScreen(
                 containerColor = Flight80Colors.Surface,
                 contentColor = Flight80Colors.TextPrimary,
             ) {
-                MonitorTab.entries.forEach { tab ->
+                MonitorTab.entries.filter { it.showInBottomBar }.forEach { tab ->
                     val icon = when (tab) {
                         MonitorTab.CONNECT -> Icons.Outlined.SettingsInputAntenna
                         MonitorTab.CALIBRATE -> Icons.Outlined.CropFree
                         MonitorTab.DASHBOARD -> Icons.Outlined.Dashboard
+                        MonitorTab.TRENDS -> Icons.Outlined.ShowChart
                         MonitorTab.FAMILY -> Icons.Outlined.Notifications
+                        MonitorTab.SETTINGS -> Icons.Outlined.Settings
                     }
                     NavigationBarItem(
                         selected = uiState.activeTab == tab,
                         onClick = { onSelectTab(tab) },
                         icon = { Icon(imageVector = icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = Flight80Colors.Primary,
                             selectedTextColor = Flight80Colors.Primary,
@@ -304,13 +372,39 @@ fun Flight80ShellScreen(
                     onToggleOverlay = onToggleDashboardOverlay,
                     onOpenCalibration = { onSelectTab(MonitorTab.CALIBRATE) },
                     onOpenConnect = { onSelectTab(MonitorTab.CONNECT) },
+                    onOpenTrends = { onSelectTab(MonitorTab.TRENDS) },
+                    onOpenSettings = { onSelectTab(MonitorTab.SETTINGS) },
                     onAcknowledgeFluidAlert = onAcknowledgeFluidAlert,
                     onSilenceLocalAlarm = onSilenceLocalAlarm,
+                    onOpenConditionDetails = onOpenConditionDetails,
+                    onCloseConditionDetails = onCloseConditionDetails,
+                    onAcknowledgeConditionLocally = onAcknowledgeConditionLocally,
+                    onDismissConditionBanner = onDismissConditionBanner,
+                )
+
+                MonitorTab.TRENDS -> TrendsScreen(
+                    uiState = uiState,
+                    onSelectPreset = onSelectHistoryPreset,
+                    onSetCustomRange = onSetCustomHistoryRange,
+                    onRefreshHistory = onRefreshHistory,
+                    onUpdateRetentionDays = onUpdateRetentionDays,
+                    onPruneOldHistoryNow = onPruneOldHistoryNow,
+                    onClearHistoryNow = onClearHistoryNow,
                 )
 
                 MonitorTab.FAMILY -> FamilyHubScreen(
                     uiState = familyUiState,
                     viewModel = familyViewModel,
+                )
+
+                MonitorTab.SETTINGS -> MonitoringSettingsScreen(
+                    uiState = uiState,
+                    onUpdateFeatureSettings = onUpdateFeatureSettings,
+                    onSaveImmediateThresholds = onSaveImmediateThresholds,
+                    onSaveSustainedRules = onSaveSustainedRules,
+                    onUpdateSoundConfig = onUpdateSoundConfig,
+                    onPreviewSound = onPreviewSound,
+                    onOpenChannelSettings = onOpenChannelSettings,
                 )
             }
         }

@@ -7,6 +7,7 @@ import com.flight80.monitor.alerts.AlertThresholds
 import com.flight80.monitor.alerts.SharedAlertRecord
 import com.flight80.monitor.alerts.SyncStatus
 import com.flight80.monitor.auth.AuthSession
+import com.flight80.monitor.auth.DeviceHeartbeat
 import com.flight80.monitor.auth.DeviceRegistration
 import com.flight80.monitor.auth.DeviceRole
 import com.flight80.monitor.auth.FamilyMember
@@ -47,6 +48,7 @@ data class FamilyUiState(
     val familySummary: FamilySummary? = null,
     val members: List<FamilyMember> = emptyList(),
     val devices: List<DeviceRegistration> = emptyList(),
+    val monitorHeartbeat: DeviceHeartbeat? = null,
     val monitorHealth: HealthEvaluation = MonitoringHealthEvaluator.evaluate(null, System.currentTimeMillis()),
     val sharedAlerts: List<SharedAlertRecord> = emptyList(),
     val pendingSyncCount: Int = 0,
@@ -177,6 +179,7 @@ class FamilyViewModel(application: Application) : AndroidViewModel(application) 
                         familySummary = live.familySummary,
                         members = live.members,
                         devices = live.devices,
+                        monitorHeartbeat = heartbeat,
                         monitorHealth = healthEval,
                         sharedAlerts = mergedAlerts,
                         pendingSyncCount = repo.localQueue.pendingCount(),

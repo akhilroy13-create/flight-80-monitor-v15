@@ -1,7 +1,10 @@
 package com.flight80.monitor.notifications
 
 import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertNotificationGroup
 import com.flight80.monitor.alerts.AlertPriority
+import com.flight80.monitor.alerts.AlertSoundPreferences
+import com.flight80.monitor.alerts.NotificationSoundConfig
 
 data class ParsedPushAlert(
     val eventId: String,
@@ -11,10 +14,14 @@ data class ParsedPushAlert(
     val title: String,
     val body: String,
     val createdAtEpochMs: Long,
-)
+) {
+    val notificationGroup: AlertNotificationGroup
+        get() = category.notificationGroup
+}
 
 /**
- * Pure-Kotlin FCM data payload parser, sensitive-data guard, and channel selector.
+ * Pure-Kotlin FCM data payload parser, sensitive-data guard, and Android O+ sound-versioned
+ * notification channel selector.
  * Keeps RTSP credentials/passwords strictly excluded from notification rendering.
  */
 object NotificationPayloadParser {
@@ -50,6 +57,27 @@ object NotificationPayloadParser {
             body = safeBody,
             createdAtEpochMs = createdAt,
         )
+    }
+
+    /**
+     * Builds a deterministic versioned Android NotificationChannel ID reflecting the selected
+     * sound preset and vibration preference so user sound changes take real effect on Android 8+
+     * despite OS channel immutability.
+     */
+    fun channelIdFor(
+        group: AlertNotificationGroup,
+        soundConfig: NotificationSoundConfig,
+    ): String {
+        val vibFlag = if (soundConfig.vibrationEnabled) "v1" else "v0"
+        return "${group.channelPrefix}_${soundConfig.soundPreset.wireKey}_$vibFlag"
+    }
+
+    fun channelIdForAlert(
+        alert: ParsedPushAlert,
+        soundPreferences: AlertSoundPreferences = AlertSoundPreferences(),
+    ): String {
+        val group = alert.notificationGroup
+        return channelIdFor(group, soundPreferences.forGroup(group))
     }
 
     fun channelIdForPriority(priority: AlertPriority): String = when (priority) {

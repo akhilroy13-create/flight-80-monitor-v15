@@ -1,8 +1,11 @@
 package com.flight80.monitor.notifications
 
 import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertNotificationGroup
 import com.flight80.monitor.alerts.AlertPriority
+import com.flight80.monitor.alerts.AlertSoundPreset
 import com.flight80.monitor.alerts.NotificationDeliveryState
+import com.flight80.monitor.alerts.NotificationSoundConfig
 import com.flight80.monitor.alerts.RecipientDeliveryStatus
 import com.flight80.monitor.alerts.SharedAlertRecord
 import com.flight80.monitor.alerts.SyncStatus
@@ -301,5 +304,30 @@ class NotificationManagerTest {
         assertTrue(finalizeClaim("claim-B", "SENT"))
         assertEquals("SENT", ledger["p1_phone"]?.status)
         assertNull(ledger["p1_phone"]?.claimId)
+    }
+
+    @Test
+    fun versionedChannelIdsDifferByGroupAndSoundConfiguration() {
+        val ch1 = NotificationPayloadParser.channelIdFor(
+            AlertNotificationGroup.SUSTAINED_SPO2,
+            NotificationSoundConfig(AlertSoundPreset.TRIPLE_BEEP, vibrationEnabled = true),
+        )
+        val ch2 = NotificationPayloadParser.channelIdFor(
+            AlertNotificationGroup.SUSTAINED_SPO2,
+            NotificationSoundConfig(AlertSoundPreset.URGENT_RINGTONE, vibrationEnabled = true),
+        )
+        val ch3 = NotificationPayloadParser.channelIdFor(
+            AlertNotificationGroup.SUSTAINED_PULSE,
+            NotificationSoundConfig(AlertSoundPreset.TRIPLE_BEEP, vibrationEnabled = true),
+        )
+        val ch4 = NotificationPayloadParser.channelIdFor(
+            AlertNotificationGroup.TECHNICAL,
+            NotificationSoundConfig(AlertSoundPreset.SOFT_NOTIFY, vibrationEnabled = false),
+        )
+
+        assertTrue(ch1 != ch2)
+        assertTrue(ch1 != ch3)
+        assertTrue(ch4.endsWith("_v0"))
+        assertTrue(ch1.endsWith("_v1"))
     }
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import com.flight80.monitor.alerts.AlertAckEntry
 import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertClassification
 import com.flight80.monitor.alerts.AlertPriority
 import com.flight80.monitor.alerts.NotificationDeliveryState
 import com.flight80.monitor.alerts.RecipientDeliveryStatus
@@ -638,19 +639,25 @@ class FirebaseFamilyRepository private constructor(context: Context) {
             return RepoResult.Success(Unit)
         }
 
-        val payload = mapOf(
-            "eventId" to record.eventId,
-            "familyId" to record.familyId,
-            "deviceId" to record.deviceId,
-            "deviceOwnerUid" to record.deviceOwnerUid,
-            "category" to record.category.name,
-            "priority" to record.priority.name,
-            "title" to record.title,
-            "description" to record.description,
-            "createdAtEpochMs" to record.createdAtEpochMs,
-            "sourceTimestampEpochMs" to record.sourceTimestampEpochMs,
-            "acknowledged" to false,
-        )
+        val payload = buildMap<String, Any> {
+            put("eventId", record.eventId)
+            put("familyId", record.familyId)
+            put("deviceId", record.deviceId)
+            put("deviceOwnerUid", record.deviceOwnerUid)
+            put("category", record.category.name)
+            put("classification", record.classification.name)
+            put("priority", record.priority.name)
+            put("title", record.title)
+            put("description", record.description)
+            put("createdAtEpochMs", record.createdAtEpochMs)
+            put("sourceTimestampEpochMs", record.sourceTimestampEpochMs)
+            put("acknowledged", false)
+            put("durationSeconds", record.durationSeconds)
+            put("conditionKey", record.conditionKey)
+            record.metricName?.let { put("metricName", it) }
+            record.observedValueText?.let { put("observedValueText", it) }
+            record.thresholdText?.let { put("thresholdText", it) }
+        }
 
         return try {
             ref.setValue(payload).awaitTask()
@@ -913,6 +920,11 @@ class FirebaseFamilyRepository private constructor(context: Context) {
                 else -> NotificationDeliveryState.PENDING
             }
 
+            val rawClass = a.child("classification").getValue(String::class.java)
+            val classification = rawClass?.let {
+                runCatching { AlertClassification.valueOf(it) }.getOrNull()
+            } ?: category.classification
+
             val baseRecord = SharedAlertRecord(
                 eventId = eventId,
                 familyId = a.child("familyId").getValue(String::class.java) ?: familyId,
@@ -934,6 +946,12 @@ class FirebaseFamilyRepository private constructor(context: Context) {
                 ackHistory = emptyList(),
                 dbSynced = true,
                 recipientDeliveries = deliveriesByEventId[eventId].orEmpty(),
+                classification = classification,
+                metricName = a.child("metricName").getValue(String::class.java),
+                observedValueText = a.child("observedValueText").getValue(String::class.java),
+                thresholdText = a.child("thresholdText").getValue(String::class.java),
+                durationSeconds = a.child("durationSeconds").getValue(Int::class.java) ?: 0,
+                conditionKey = a.child("conditionKey").getValue(String::class.java) ?: category.name,
             )
             mergeAcksIntoAlert(baseRecord, acksByEventId[eventId])
         }.sortedByDescending { it.createdAtEpochMs }

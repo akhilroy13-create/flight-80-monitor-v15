@@ -9,6 +9,7 @@ enum class OcrValidationStatus(val label: String) {
     INVALID_REJECTED("Out-of-range rejected"),
     NO_DIGITS("No digits detected"),
     PAUSED_TRACKING_LOST("Paused — recalibration needed"),
+    DISABLED("Disabled"),
 }
 
 data class MetricReadingState(
@@ -41,6 +42,10 @@ data class OcrSnapshot(
             spo2.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST ||
                 pulse.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST ->
                 "Paused — recalibration needed"
+
+            spo2.validationStatus == OcrValidationStatus.DISABLED &&
+                pulse.validationStatus == OcrValidationStatus.DISABLED ->
+                "OCR sensors disabled"
 
             spo2.validationStatus == OcrValidationStatus.VALIDATED &&
                 pulse.validationStatus == OcrValidationStatus.VALIDATED ->
@@ -236,6 +241,22 @@ class ConsecutiveFrameValidator(
             validatedValue = null,
             unit = unit,
             validationStatus = OcrValidationStatus.PAUSED_TRACKING_LOST,
+            consecutiveMatches = 0,
+            requiredMatches = requiredConsecutiveFrames,
+            updatedAtEpochMs = 0L,
+        )
+    }
+
+    fun markDisabled(): MetricReadingState {
+        lastCandidate = null
+        matchCount = 0
+        validatedValue = null
+        lastValidatedAtMs = 0L
+        return MetricReadingState(
+            label = label,
+            validatedValue = null,
+            unit = unit,
+            validationStatus = OcrValidationStatus.DISABLED,
             consecutiveMatches = 0,
             requiredMatches = requiredConsecutiveFrames,
             updatedAtEpochMs = 0L,

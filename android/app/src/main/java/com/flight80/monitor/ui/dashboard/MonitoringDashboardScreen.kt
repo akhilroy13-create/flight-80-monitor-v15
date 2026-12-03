@@ -24,10 +24,13 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.MonitorHeart
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -50,6 +54,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.flight80.monitor.alerts.ActiveConditionRecord
+import com.flight80.monitor.alerts.AlertClassification
+import com.flight80.monitor.alerts.AlertLifecycleState
+import com.flight80.monitor.alerts.AlertPriority
+import com.flight80.monitor.alerts.SustainedPhase
+import com.flight80.monitor.alerts.SustainedRuleEvaluation
 import com.flight80.monitor.events.MonitoringEvent
 import com.flight80.monitor.events.MonitoringEventType
 import com.flight80.monitor.ui.camera.CameraUiState
@@ -59,6 +69,7 @@ import com.flight80.monitor.ui.camera.TrackingOverlayCanvas
 import com.flight80.monitor.ui.theme.Flight80Colors
 import com.flight80.monitor.vision.ocr.MetricReadingState
 import com.flight80.monitor.vision.ocr.OcrValidationStatus
+import com.flight80.monitor.vision.tracking.BabyMovementState
 import com.flight80.monitor.vision.tracking.TrackingStatus
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -73,9 +84,41 @@ fun MonitoringDashboardScreen(
     onToggleOverlay: () -> Unit,
     onOpenCalibration: () -> Unit,
     onOpenConnect: () -> Unit,
+    onOpenTrends: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onAcknowledgeFluidAlert: () -> Unit,
     onSilenceLocalAlarm: () -> Unit = {},
+    onOpenConditionDetails: (ActiveConditionRecord) -> Unit = {},
+    onCloseConditionDetails: () -> Unit = {},
+    onAcknowledgeConditionLocally: (String) -> Unit = {},
+    onDismissConditionBanner: (String) -> Unit = {},
 ) {
+    val features = uiState.featureSettings
+    val physiologicalActive = uiState.activeConditions.filter {
+        it.classification == AlertClassification.PHYSIOLOGICAL &&
+            it.lifecycleState != AlertLifecycleState.DISMISSED_BANNER
+    }
+    val visualActive = uiState.activeConditions.filter {
+        it.classification == AlertClassification.VISUAL_OBSERVATION &&
+            it.lifecycleState != AlertLifecycleState.DISMISSED_BANNER
+    }
+    val technicalActive = uiState.activeConditions.filter {
+        it.classification == AlertClassification.TECHNICAL &&
+            it.lifecycleState != AlertLifecycleState.DISMISSED_BANNER
+    }
+
+    uiState.selectedConditionDetails?.let { selected ->
+        ConditionDetailsDialog(
+            condition = selected,
+            onDismissDialog = onCloseConditionDetails,
+            onAckLocally = { onAcknowledgeConditionLocally(selected.conditionKey) },
+            onDismissBanner = {
+                onDismissConditionBanner(selected.conditionKey)
+                onCloseConditionDetails()
+            },
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -84,11 +127,12 @@ fun MonitoringDashboardScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (uiState.localAlarmActive) {
+            val isTech = uiState.localAlarmClassification == AlertClassification.TECHNICAL
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = Flight80Colors.ErrorContainer,
-                border = BorderStroke(1.5.dp, Flight80Colors.Error),
+                color = if (isTech) Color(0xFF2B200B) else Flight80Colors.ErrorContainer,
+                border = BorderStroke(1.5.dp, if (isTech) Flight80Colors.Connecting else Flight80Colors.Error),
             ) {
                 Row(
                     modifier = Modifier
@@ -99,22 +143,26 @@ fun MonitoringDashboardScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = "Local Tablet Alarm Active (${uiState.localAlarmPriority?.label ?: "Alert"})",
+                            text = if (isTech) {
+                                "Technical Sound Active (${uiState.localAlarmPriority?.label ?: "Notice"})"
+                            } else {
+                                "Local Tablet Alarm Active (${uiState.localAlarmPriority?.label ?: "Alert"})"
+                            },
                             style = MaterialTheme.typography.titleMedium,
-                            color = Color(0xFFFECACA),
+                            color = if (isTech) Color(0xFFFDE68A) else Color(0xFFFECACA),
                         )
                         Text(
-                            text = "Check the baby and Flight-80 display. Remote phone acknowledgements never silence this tablet.",
+                            text = "Silencing stops tablet audio only; unresolved alerts remain visible until vitals/tracking recover. Remote phone acknowledgements never silence this tablet.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFFFCA5A5),
+                            color = if (isTech) Color(0xFFFCD34D) else Color(0xFFFCA5A5),
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
                     Button(
                         onClick = onSilenceLocalAlarm,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = Flight80Colors.Error,
-                            contentColor = Color.White,
+                            containerColor = if (isTech) Flight80Colors.Connecting else Flight80Colors.Error,
+                            contentColor = if (isTech) Color.Black else Color.White,
                         ),
                     ) {
                         Text("Silence")
@@ -122,6 +170,7 @@ fun MonitoringDashboardScreen(
                 }
             }
         }
+
         // 1. Live camera feed with optional tracking & ROI overlay
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -164,38 +213,33 @@ fun MonitoringDashboardScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onToggleOverlay)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable(onClick = onToggleOverlay)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (uiState.showOverlayOnDashboard) {
-                                    Icons.Outlined.Visibility
-                                } else {
-                                    Icons.Outlined.VisibilityOff
-                                },
-                                contentDescription = "Toggle region overlay",
-                                tint = Flight80Colors.Primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = if (uiState.showOverlayOnDashboard) "Regions On" else "Regions Off",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Flight80Colors.Primary,
-                            )
-                        }
+                        Icon(
+                            imageVector = if (uiState.showOverlayOnDashboard) {
+                                Icons.Outlined.Visibility
+                            } else {
+                                Icons.Outlined.VisibilityOff
+                            },
+                            contentDescription = "Toggle region overlay",
+                            tint = Flight80Colors.Primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = if (uiState.showOverlayOnDashboard) "Regions On" else "Regions Off",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Flight80Colors.Primary,
+                        )
                     }
                 }
             }
         }
 
-        // Calibration prompt if user hasn't saved calibration yet
+        // Calibration or Connection prompt
         if (!uiState.savedCalibration.isCalibrated) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -204,20 +248,14 @@ fun MonitoringDashboardScreen(
                 border = BorderStroke(1.dp, Flight80Colors.Primary.copy(alpha = 0.5f)),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
+                        Text("Camera Calibration Required", style = MaterialTheme.typography.titleMedium, color = Flight80Colors.TextPrimary)
                         Text(
-                            text = "Camera Calibration Required",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Flight80Colors.TextPrimary,
-                        )
-                        Text(
-                            text = "Set the Baby region and Flight-80 display region before OCR and visual monitoring begin.",
+                            "Set the Baby region and Flight-80 display region before OCR and visual monitoring begin.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Flight80Colors.TextMuted,
                         )
@@ -225,7 +263,6 @@ fun MonitoringDashboardScreen(
                     Spacer(modifier = Modifier.width(12.dp))
                     Button(
                         onClick = onOpenCalibration,
-                        shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = Flight80Colors.Primary,
                             contentColor = Flight80Colors.OnPrimary,
@@ -243,9 +280,7 @@ fun MonitoringDashboardScreen(
                 border = BorderStroke(1.dp, Flight80Colors.Border),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -263,51 +298,33 @@ fun MonitoringDashboardScreen(
             }
         }
 
-        // 2. Possible fluid event notification (if active)
-        uiState.activeFluidAlertMessage?.let { alertMessage ->
+        // 2. Active Physiological Alerts (strictly separated from technical/missing-data events)
+        physiologicalActive.forEach { condition ->
+            ActiveConditionCard(
+                condition = condition,
+                isTechnical = false,
+                onDetails = { onOpenConditionDetails(condition) },
+                onAckLocally = { onAcknowledgeConditionLocally(condition.conditionKey) },
+                onDismissBanner = { onDismissConditionBanner(condition.conditionKey) },
+            )
+        }
+
+        // 3. Visual Observation Notices (Fluid Check + Optional Baby Movement)
+        if (uiState.activeFluidAlertMessage != null && visualActive.none { it.title == uiState.activeFluidAlertMessage }) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 color = Flight80Colors.ErrorContainer,
                 border = BorderStroke(1.5.dp, Flight80Colors.Error),
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.WarningAmber,
-                            contentDescription = "Visual fluid notice",
-                            tint = Flight80Colors.Error,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        Text(
-                            text = alertMessage,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color(0xFFFECACA),
-                            modifier = Modifier.weight(1f),
-                        )
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = Flight80Colors.Error, modifier = Modifier.size(22.dp))
+                        Text(uiState.activeFluidAlertMessage, style = MaterialTheme.typography.titleMedium, color = Color(0xFFFECACA), modifier = Modifier.weight(1f))
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        OutlinedButton(
-                            onClick = onAcknowledgeFluidAlert,
-                            border = BorderStroke(1.dp, Flight80Colors.ErrorBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFFECACA),
-                            ),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Check,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        OutlinedButton(onClick = onAcknowledgeFluidAlert) {
+                            Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Acknowledge")
                         }
@@ -315,24 +332,38 @@ fun MonitoringDashboardScreen(
                 }
             }
         }
+        visualActive.forEach { condition ->
+            ActiveConditionCard(
+                condition = condition,
+                isTechnical = false,
+                onDetails = { onOpenConditionDetails(condition) },
+                onAckLocally = { onAcknowledgeConditionLocally(condition.conditionKey) },
+                onDismissBanner = { onDismissConditionBanner(condition.conditionKey) },
+            )
+        }
 
-        // 3. Recalibration warning or invalid calibration error
+        // 4. Technical & Tracking Notices (never shown as false low vitals / red Critical alarm)
+        technicalActive.forEach { condition ->
+            ActiveConditionCard(
+                condition = condition,
+                isTechnical = true,
+                onDetails = { onOpenConditionDetails(condition) },
+                onAckLocally = { onAcknowledgeConditionLocally(condition.conditionKey) },
+                onDismissBanner = { onDismissConditionBanner(condition.conditionKey) },
+            )
+        }
+
         uiState.tracking.recalibrationWarningMessage?.let { warningText ->
             val isCalibrationError = uiState.tracking.calibrationErrorMessage != null ||
                 uiState.ocr.calibrationError != null
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
-                color = if (isCalibrationError) Flight80Colors.ErrorContainer else Color(0xFF2B200B),
-                border = BorderStroke(
-                    1.dp,
-                    if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting.copy(alpha = 0.7f),
-                ),
+                color = Color(0xFF2B200B),
+                border = BorderStroke(1.dp, Flight80Colors.Connecting.copy(alpha = 0.7f)),
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -341,38 +372,27 @@ fun MonitoringDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.CenterFocusStrong,
-                            contentDescription = null,
-                            tint = if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        Icon(Icons.Outlined.CenterFocusStrong, contentDescription = null, tint = Flight80Colors.Connecting, modifier = Modifier.size(20.dp))
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = if (isCalibrationError) "Calibration Error" else "Recalibration Recommended",
+                                text = if (isCalibrationError) "Technical Notice • Calibration Error" else "Technical Notice • Recalibrate Recommended",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (isCalibrationError) Color(0xFFFECACA) else Color(0xFFFDE68A),
+                                color = Color(0xFFFDE68A),
                             )
                             Text(
                                 text = uiState.ocr.calibrationError ?: warningText,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (isCalibrationError) Color(0xFFFCA5A5) else Color(0xFFFCD34D),
+                                color = Color(0xFFFCD34D),
                             )
                         }
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     OutlinedButton(
                         onClick = onOpenCalibration,
-                        border = BorderStroke(1.dp, if (isCalibrationError) Flight80Colors.Error else Flight80Colors.Connecting),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = if (isCalibrationError) Color(0xFFFECACA) else Flight80Colors.Connecting,
-                        ),
+                        border = BorderStroke(1.dp, Flight80Colors.Connecting),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Flight80Colors.Connecting),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Tune,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
+                        Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Recalibrate")
                     }
@@ -380,7 +400,7 @@ fun MonitoringDashboardScreen(
             }
         }
 
-        // 4. Flight-80 OCR Readings (SpO2 & Pulse) + OCR validation status
+        // 5. Flight-80 OCR Readings (SpO2 & Pulse independently controlled)
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -396,28 +416,27 @@ fun MonitoringDashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.MonitorHeart,
-                            contentDescription = null,
-                            tint = Flight80Colors.Primary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "Flight-80 OCR Readings",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Flight80Colors.TextPrimary,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Outlined.MonitorHeart, contentDescription = null, tint = Flight80Colors.Primary, modifier = Modifier.size(18.dp))
+                        Text("Flight-80 Vitals (OCR)", style = MaterialTheme.typography.titleMedium, color = Flight80Colors.TextPrimary)
                     }
-                    Text(
-                        text = uiState.ocr.overallStatusLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Flight80Colors.TextMuted,
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = onOpenTrends) {
+                            Icon(Icons.Outlined.ShowChart, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Trends")
+                        }
+                        OutlinedButton(onClick = onOpenSettings) {
+                            Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                    }
                 }
+
+                Text(
+                    text = uiState.ocr.overallStatusLabel,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Flight80Colors.TextMuted,
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -425,11 +444,24 @@ fun MonitoringDashboardScreen(
                 ) {
                     MetricReadingTile(
                         metric = uiState.ocr.spo2,
+                        measurementEnabled = features.spo2MeasurementEnabled,
+                        alertsEnabled = features.spo2AlertsEnabled,
+                        thresholdLabel = uiState.immediateThresholds.spo2WarningBelow?.let { "< $it%" }
+                            ?: uiState.immediateThresholds.spo2HighPriorityBelow?.let { "< $it%" }
+                            ?: "No imm. limit",
+                        sustainedEval = uiState.sustainedSpo2Evaluation,
                         accentColor = Flight80Colors.Connected,
                         modifier = Modifier.weight(1f),
                     )
                     MetricReadingTile(
                         metric = uiState.ocr.pulse,
+                        measurementEnabled = features.pulseMeasurementEnabled,
+                        alertsEnabled = features.pulseAlertsEnabled,
+                        thresholdLabel = buildString {
+                            uiState.immediateThresholds.pulseLowBelow?.let { append("<$it ") }
+                            uiState.immediateThresholds.pulseHighAbove?.let { append(">$it") }
+                        }.trim().ifBlank { "No imm. limit" },
+                        sustainedEval = uiState.sustainedPulseEvaluation,
                         accentColor = Flight80Colors.Primary,
                         modifier = Modifier.weight(1f),
                     )
@@ -437,7 +469,68 @@ fun MonitoringDashboardScreen(
             }
         }
 
-        // 5. Status Grid: Connection, Baby Tracking, Oximeter Tracking, Visual Monitoring
+        // 6. Baby Visual Tracking & Multi-Frame Movement Analysis Card
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
+            border = BorderStroke(1.dp, Flight80Colors.Border),
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Baby Visual Movement (Experimental)", style = MaterialTheme.typography.titleMedium, color = Flight80Colors.TextPrimary)
+                    Text(
+                        text = if (features.babyVisualMovementEnabled) {
+                            "${(uiState.babyMovement.confidence * 100).toInt()}% conf"
+                        } else {
+                            "Disabled"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Flight80Colors.TextMuted,
+                    )
+                }
+
+                val movementColor = when {
+                    !features.babyVisualMovementEnabled -> Flight80Colors.TextMuted
+                    uiState.babyMovement.state == BabyMovementState.FACE_OUTSIDE_REGION ||
+                        uiState.babyMovement.state == BabyMovementState.CAMERA_OBSTRUCTION_OR_LOW_VISIBILITY ||
+                        uiState.babyMovement.state == BabyMovementState.TRACKING_LOST -> Flight80Colors.Connecting
+                    uiState.babyMovement.state.isNotableMotion -> Flight80Colors.Primary
+                    else -> Flight80Colors.Connected
+                }
+
+                StatusLineRow(
+                    title = "Visual Movement State",
+                    value = if (features.babyVisualMovementEnabled) uiState.babyMovement.state.label else "Disabled",
+                    detail = uiState.babyMovement.detail,
+                    dotColor = movementColor,
+                )
+
+                HorizontalDivider(color = Flight80Colors.Border)
+
+                StatusLineRow(
+                    title = "Baby Region Lock",
+                    value = uiState.tracking.baby.status.label,
+                    detail = uiState.tracking.baby.detail,
+                    dotColor = trackingStatusColor(uiState.tracking.baby.status),
+                )
+
+                Text(
+                    text = "Experimental visual assistance only — filters brightness shifts and camera shake; does not detect breathing, apnea, choking, or oxygen deprivation.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Flight80Colors.TextMuted,
+                )
+            }
+        }
+
+        // 7. System, Sensor Switches & Tracking Grid
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(14.dp),
@@ -448,11 +541,16 @@ fun MonitoringDashboardScreen(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "System & Tracking Status",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Flight80Colors.TextPrimary,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("System & Active Sensor Status", style = MaterialTheme.typography.titleMedium, color = Flight80Colors.TextPrimary)
+                    TextButton(onClick = onOpenSettings) {
+                        Text("Configure")
+                    }
+                }
 
                 StatusLineRow(
                     title = "Camera Connection",
@@ -469,27 +567,26 @@ fun MonitoringDashboardScreen(
                 HorizontalDivider(color = Flight80Colors.Border)
 
                 StatusLineRow(
-                    title = "Baby Tracking",
-                    value = uiState.tracking.baby.status.label,
-                    detail = uiState.tracking.baby.detail,
-                    dotColor = trackingStatusColor(uiState.tracking.baby.status),
-                )
-
-                HorizontalDivider(color = Flight80Colors.Border)
-
-                StatusLineRow(
-                    title = "Oximeter Tracking",
-                    value = uiState.tracking.oximeter.status.label,
+                    title = "Oximeter Display Tracking",
+                    value = if (features.spo2MeasurementEnabled || features.pulseMeasurementEnabled) {
+                        uiState.tracking.oximeter.status.label
+                    } else {
+                        "Disabled"
+                    },
                     detail = uiState.tracking.oximeter.detail,
-                    dotColor = trackingStatusColor(uiState.tracking.oximeter.status),
+                    dotColor = if (features.spo2MeasurementEnabled || features.pulseMeasurementEnabled) {
+                        trackingStatusColor(uiState.tracking.oximeter.status)
+                    } else {
+                        Flight80Colors.TextMuted
+                    },
                 )
 
                 HorizontalDivider(color = Flight80Colors.Border)
 
-                // Never display "Baby is safe" or assume no vomiting
                 StatusLineRow(
                     title = "Visual Fluid Check (Experimental)",
                     value = when {
+                        !features.experimentalFluidDetectionEnabled -> "Disabled"
                         uiState.activeFluidAlertMessage != null -> "Check baby"
                         uiState.status != ConnectionStatus.CONNECTED -> "Paused"
                         !uiState.savedCalibration.isCalibrated -> "Calibration required"
@@ -497,21 +594,33 @@ fun MonitoringDashboardScreen(
                         else -> "Initializing baseline"
                     },
                     detail = "Visual assistance only — absence of notification does not confirm absence of fluid or vomiting.",
-                    dotColor = if (uiState.activeFluidAlertMessage != null) {
-                        Flight80Colors.Error
-                    } else if (uiState.fluidMonitoringBaselineReady && uiState.status == ConnectionStatus.CONNECTED) {
-                        Flight80Colors.Primary
-                    } else {
-                        Flight80Colors.TextMuted
+                    dotColor = when {
+                        !features.experimentalFluidDetectionEnabled -> Flight80Colors.TextMuted
+                        uiState.activeFluidAlertMessage != null -> Flight80Colors.Error
+                        uiState.fluidMonitoringBaselineReady && uiState.status == ConnectionStatus.CONNECTED -> Flight80Colors.Primary
+                        else -> Flight80Colors.TextMuted
+                    },
+                )
+
+                HorizontalDivider(color = Flight80Colors.Border)
+
+                StatusLineRow(
+                    title = "Alert Summary",
+                    value = "${physiologicalActive.size} Phys • ${technicalActive.size} Tech",
+                    detail = "Technical notices are isolated from vital-sign alarms. History & calibration stay intact if a module is disabled.",
+                    dotColor = when {
+                        physiologicalActive.isNotEmpty() -> Flight80Colors.Error
+                        technicalActive.isNotEmpty() -> Flight80Colors.Connecting
+                        else -> Flight80Colors.Connected
                     },
                 )
             }
         }
 
-        // 6. Event History
+        // 8. Event History
         EventHistoryCard(events = uiState.eventHistory)
 
-        // 7. Mandatory Safety Notice
+        // 9. Mandatory Safety Notice
         SafetyDisclaimerCard()
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -519,21 +628,136 @@ fun MonitoringDashboardScreen(
 }
 
 @Composable
+private fun ActiveConditionCard(
+    condition: ActiveConditionRecord,
+    isTechnical: Boolean,
+    onDetails: () -> Unit,
+    onAckLocally: () -> Unit,
+    onDismissBanner: () -> Unit,
+) {
+    val borderColor = if (isTechnical) Flight80Colors.Connecting else {
+        when (condition.priority) {
+            AlertPriority.CRITICAL -> Flight80Colors.Error
+            AlertPriority.HIGH -> Flight80Colors.Error
+            AlertPriority.WARNING -> Flight80Colors.Connecting
+            AlertPriority.LOW -> Flight80Colors.Primary
+        }
+    }
+    val bgColor = if (isTechnical) Color(0xFF2B200B) else Flight80Colors.ErrorContainer
+    val titleColor = if (isTechnical) Color(0xFFFDE68A) else Color(0xFFFECACA)
+    val bodyColor = if (isTechnical) Color(0xFFFCD34D) else Color(0xFFFCA5A5)
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onDetails),
+        shape = RoundedCornerShape(12.dp),
+        color = bgColor,
+        border = BorderStroke(1.5.dp, borderColor),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "${condition.classification.label.uppercase()} • ${condition.priority.label}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = borderColor,
+                )
+                Text(
+                    text = "${condition.lifecycleState.label} • ${condition.durationSec}s",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = bodyColor,
+                )
+            }
+            Text(text = condition.title, style = MaterialTheme.typography.titleMedium, color = titleColor)
+            Text(text = condition.description, style = MaterialTheme.typography.bodySmall, color = bodyColor)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(onClick = onDetails, modifier = Modifier.weight(1f)) {
+                    Text("Details")
+                }
+                if (condition.lifecycleState == AlertLifecycleState.ACTIVE) {
+                    OutlinedButton(onClick = onAckLocally, modifier = Modifier.weight(1f)) {
+                        Text("Local Ack")
+                    }
+                }
+                TextButton(onClick = onDismissBanner) {
+                    Text("Hide", color = bodyColor)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConditionDetailsDialog(
+    condition: ActiveConditionRecord,
+    onDismissDialog: () -> Unit,
+    onAckLocally: () -> Unit,
+    onDismissBanner: () -> Unit,
+) {
+    val timeFmt = remember { SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()) }
+    AlertDialog(
+        onDismissRequest = onDismissDialog,
+        containerColor = Flight80Colors.Surface,
+        title = {
+            Text(text = condition.title, color = Flight80Colors.TextPrimary)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Classification: ${condition.classification.label}", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
+                Text("Priority: ${condition.priority.label}", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
+                condition.metricName?.let {
+                    Text("Metric: $it", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
+                }
+                condition.observedValueText?.let {
+                    Text("Latest Validated Value: $it", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
+                }
+                condition.thresholdText?.let {
+                    Text("Configured Threshold: $it", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
+                }
+                Text("Started: ${timeFmt.format(Date(condition.firstStartedAtMs))}", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
+                Text("Active Duration: ${condition.durationSec}s", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
+                Text("State: ${condition.lifecycleState.label}", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.Primary)
+                HorizontalDivider(color = Flight80Colors.Border)
+                Text(condition.description, style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (condition.lifecycleState == AlertLifecycleState.ACTIVE) {
+                    TextButton(onClick = onAckLocally) { Text("Ack Locally") }
+                }
+                TextButton(onClick = onDismissBanner) { Text("Hide Banner") }
+                Button(onClick = onDismissDialog) { Text("Close") }
+            }
+        },
+    )
+}
+
+@Composable
 private fun MetricReadingTile(
     metric: MetricReadingState,
+    measurementEnabled: Boolean,
+    alertsEnabled: Boolean,
+    thresholdLabel: String,
+    sustainedEval: SustainedRuleEvaluation?,
     accentColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val statusColor = when (metric.validationStatus) {
-        OcrValidationStatus.VALIDATED -> Flight80Colors.Connected
-        OcrValidationStatus.CONFIRMING -> Flight80Colors.Connecting
-        OcrValidationStatus.INVALID_REJECTED,
-        OcrValidationStatus.PAUSED_TRACKING_LOST,
-        -> Flight80Colors.Error
-
-        OcrValidationStatus.IDLE,
-        OcrValidationStatus.NO_DIGITS,
-        -> Flight80Colors.TextMuted
+    val statusColor = when {
+        !measurementEnabled -> Flight80Colors.TextMuted
+        metric.validationStatus == OcrValidationStatus.VALIDATED -> Flight80Colors.Connected
+        metric.validationStatus == OcrValidationStatus.CONFIRMING -> Flight80Colors.Connecting
+        metric.validationStatus == OcrValidationStatus.INVALID_REJECTED ||
+            metric.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST -> Flight80Colors.Connecting
+        else -> Flight80Colors.TextMuted
     }
 
     Surface(
@@ -544,7 +768,7 @@ private fun MetricReadingTile(
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = "${metric.label} (${metric.unit})",
@@ -556,15 +780,15 @@ private fun MetricReadingTile(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = metric.displayValue,
-                    fontSize = 34.sp,
-                    lineHeight = 38.sp,
+                    text = if (!measurementEnabled) "Off" else metric.displayValue,
+                    fontSize = 32.sp,
+                    lineHeight = 36.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    color = if (metric.validatedValue != null) accentColor else Flight80Colors.TextMuted,
+                    color = if (measurementEnabled && metric.validatedValue != null) accentColor else Flight80Colors.TextMuted,
                 )
                 Text(
-                    text = metric.unit,
+                    text = if (measurementEnabled) metric.unit else "",
                     style = MaterialTheme.typography.bodySmall,
                     color = Flight80Colors.TextMuted,
                     modifier = Modifier.padding(bottom = 5.dp),
@@ -574,24 +798,33 @@ private fun MetricReadingTile(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(statusColor),
-                )
+                Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(statusColor))
                 Text(
-                    text = when (metric.validationStatus) {
-                        OcrValidationStatus.CONFIRMING ->
+                    text = when {
+                        !measurementEnabled -> "Disabled"
+                        metric.validationStatus == OcrValidationStatus.CONFIRMING ->
                             "Confirming (${metric.consecutiveMatches}/${metric.requiredMatches})"
-                        OcrValidationStatus.INVALID_REJECTED ->
+                        metric.validationStatus == OcrValidationStatus.INVALID_REJECTED ->
                             "Rejected (${metric.lastRejectedToken ?: "invalid"})"
+                        metric.validationStatus == OcrValidationStatus.PAUSED_TRACKING_LOST ->
+                            "Reading unavailable"
                         else -> metric.validationStatus.label
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = statusColor,
                 )
             }
+            Text(
+                text = if (!measurementEnabled || !alertsEnabled) {
+                    "Alerts paused"
+                } else if (sustainedEval?.phase == SustainedPhase.TIMING) {
+                    "Sustained timer: ${sustainedEval.elapsedViolationSec}s"
+                } else {
+                    "Limit: $thresholdLabel"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = if (sustainedEval?.phase == SustainedPhase.TIMING) Flight80Colors.Connecting else Flight80Colors.TextMuted,
+            )
         }
     }
 }
@@ -609,21 +842,9 @@ private fun StatusLineRow(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                color = Flight80Colors.TextPrimary,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor),
-                )
+            Text(text = title, style = MaterialTheme.typography.bodyMedium, color = Flight80Colors.TextPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
                 Text(
                     text = value,
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
@@ -631,11 +852,7 @@ private fun StatusLineRow(
                 )
             }
         }
-        Text(
-            text = detail,
-            style = MaterialTheme.typography.bodySmall,
-            color = Flight80Colors.TextMuted,
-        )
+        Text(text = detail, style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
     }
 }
 
@@ -653,34 +870,16 @@ private fun EventHistoryCard(events: List<MonitoringEvent>) {
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.History,
-                    contentDescription = null,
-                    tint = Flight80Colors.Primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = "Event History",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Flight80Colors.TextPrimary,
-                )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Outlined.History, contentDescription = null, tint = Flight80Colors.Primary, modifier = Modifier.size(18.dp))
+                Text("Event History", style = MaterialTheme.typography.titleMedium, color = Flight80Colors.TextPrimary)
             }
 
             if (events.isEmpty()) {
-                Text(
-                    text = "No events recorded in this session yet.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Flight80Colors.TextMuted,
-                )
+                Text("No events recorded in this session yet.", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
             } else {
                 events.take(15).forEachIndexed { index, event ->
-                    if (index > 0) {
-                        HorizontalDivider(color = Flight80Colors.Border.copy(alpha = 0.7f))
-                    }
+                    if (index > 0) HorizontalDivider(color = Flight80Colors.Border.copy(alpha = 0.7f))
                     val badgeColor = when (event.type) {
                         MonitoringEventType.POSSIBLE_FLUID -> Flight80Colors.Error
                         MonitoringEventType.TRACKING_WARNING -> Flight80Colors.Connecting
@@ -704,11 +903,7 @@ private fun EventHistoryCard(events: List<MonitoringEvent>) {
                                 color = Flight80Colors.TextMuted,
                             )
                         }
-                        Text(
-                            text = event.message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Flight80Colors.TextPrimary,
-                        )
+                        Text(event.message, style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
                     }
                 }
             }
@@ -733,9 +928,7 @@ private fun SafetyDisclaimerCard() {
                 imageVector = Icons.Outlined.Info,
                 contentDescription = "Safety disclaimer",
                 tint = Flight80Colors.Primary,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(18.dp),
+                modifier = Modifier.padding(top = 2.dp).size(18.dp),
             )
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(

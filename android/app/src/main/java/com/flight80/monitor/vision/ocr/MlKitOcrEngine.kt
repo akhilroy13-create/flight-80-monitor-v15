@@ -48,58 +48,74 @@ class MlKitOcrEngine {
         spo2Region: NormalizedRegion,
         pulseRegion: NormalizedRegion,
         allowExpandedRelocationSearch: Boolean,
+        spo2Enabled: Boolean = true,
+        pulseEnabled: Boolean = true,
     ): OximeterOcrCycleResult {
+        if (!spo2Enabled && !pulseEnabled) {
+            return OximeterOcrCycleResult(
+                spo2Parsed = ParsedOcrMetric.Empty,
+                pulseParsed = ParsedOcrMetric.Empty,
+                spo2ObservedAnyText = false,
+                pulseObservedAnyText = false,
+            )
+        }
+
         val frameW = frameBitmap.width
         val frameH = frameBitmap.height
 
-        val spo2PlanResult = RegionGeometry.planRotatedCrop(
-            region = spo2Region,
-            frameWidth = frameW,
-            frameHeight = frameH,
-            minOutputWidth = 240,
-            minOutputHeight = 120,
-            maxOutputDim = 720,
-            minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
-        )
-        if (spo2PlanResult is CropPlanResult.Invalid) {
-            return OximeterOcrCycleResult(
-                spo2Parsed = ParsedOcrMetric.Empty,
-                pulseParsed = ParsedOcrMetric.Empty,
-                spo2ObservedAnyText = false,
-                pulseObservedAnyText = false,
-                calibrationError = spo2PlanResult.reason,
+        var spo2Plan: CropPlan? = null
+        if (spo2Enabled) {
+            val spo2PlanResult = RegionGeometry.planRotatedCrop(
+                region = spo2Region,
+                frameWidth = frameW,
+                frameHeight = frameH,
+                minOutputWidth = 240,
+                minOutputHeight = 120,
+                maxOutputDim = 720,
+                minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
             )
+            if (spo2PlanResult is CropPlanResult.Invalid) {
+                return OximeterOcrCycleResult(
+                    spo2Parsed = ParsedOcrMetric.Empty,
+                    pulseParsed = ParsedOcrMetric.Empty,
+                    spo2ObservedAnyText = false,
+                    pulseObservedAnyText = false,
+                    calibrationError = spo2PlanResult.reason,
+                )
+            }
+            spo2Plan = (spo2PlanResult as CropPlanResult.Valid).plan
         }
 
-        val pulsePlanResult = RegionGeometry.planRotatedCrop(
-            region = pulseRegion,
-            frameWidth = frameW,
-            frameHeight = frameH,
-            minOutputWidth = 240,
-            minOutputHeight = 120,
-            maxOutputDim = 720,
-            minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
-        )
-        if (pulsePlanResult is CropPlanResult.Invalid) {
-            return OximeterOcrCycleResult(
-                spo2Parsed = ParsedOcrMetric.Empty,
-                pulseParsed = ParsedOcrMetric.Empty,
-                spo2ObservedAnyText = false,
-                pulseObservedAnyText = false,
-                calibrationError = pulsePlanResult.reason,
+        var pulsePlan: CropPlan? = null
+        if (pulseEnabled) {
+            val pulsePlanResult = RegionGeometry.planRotatedCrop(
+                region = pulseRegion,
+                frameWidth = frameW,
+                frameHeight = frameH,
+                minOutputWidth = 240,
+                minOutputHeight = 120,
+                maxOutputDim = 720,
+                minSizeNorm = NormalizedRegion.MIN_SUB_REGION_SIZE,
             )
+            if (pulsePlanResult is CropPlanResult.Invalid) {
+                return OximeterOcrCycleResult(
+                    spo2Parsed = ParsedOcrMetric.Empty,
+                    pulseParsed = ParsedOcrMetric.Empty,
+                    spo2ObservedAnyText = false,
+                    pulseObservedAnyText = false,
+                    calibrationError = pulsePlanResult.reason,
+                )
+            }
+            pulsePlan = (pulsePlanResult as CropPlanResult.Valid).plan
         }
 
-        val spo2Plan = (spo2PlanResult as CropPlanResult.Valid).plan
-        val pulsePlan = (pulsePlanResult as CropPlanResult.Valid).plan
+        val spo2Text = spo2Plan?.let { recognizePlannedRegion(frameBitmap, it) }
+        val pulseText = pulsePlan?.let { recognizePlannedRegion(frameBitmap, it) }
 
-        val spo2Text = recognizePlannedRegion(frameBitmap, spo2Plan)
-        val pulseText = recognizePlannedRegion(frameBitmap, pulsePlan)
-
-        val spo2Parsed = OcrReadingParser.parseSpo2(spo2Text.text)
-        val pulseParsed = OcrReadingParser.parsePulse(pulseText.text)
-        val spo2HasText = spo2Text.text.isNotBlank()
-        val pulseHasText = pulseText.text.isNotBlank()
+        val spo2Parsed = spo2Text?.let { OcrReadingParser.parseSpo2(it.text) } ?: ParsedOcrMetric.Empty
+        val pulseParsed = pulseText?.let { OcrReadingParser.parsePulse(it.text) } ?: ParsedOcrMetric.Empty
+        val spo2HasText = spo2Text?.text?.isNotBlank() == true
+        val pulseHasText = pulseText?.text?.isNotBlank() == true
 
         if (spo2Parsed is ParsedOcrMetric.Valid || pulseParsed is ParsedOcrMetric.Valid || !allowExpandedRelocationSearch) {
             return OximeterOcrCycleResult(

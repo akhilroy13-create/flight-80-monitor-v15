@@ -20,6 +20,8 @@ data class FaceRelocationResult(
     val mouthAndBeddingRegionInFrame: NormalizedRegion? = null,
     val confidence: Float = 0f,
     val calibrationError: String? = null,
+    val facePose: FacePosePoint? = null,
+    val faceInsideCalibratedZone: Boolean = true,
 )
 
 /**
@@ -40,6 +42,7 @@ class MlKitFaceRelocator {
     suspend fun locateWithinBabyRegion(
         frameBitmap: Bitmap,
         babyRegion: NormalizedRegion,
+        timestampMs: Long = System.currentTimeMillis(),
     ): FaceRelocationResult {
         val frameW = frameBitmap.width
         val frameH = frameBitmap.height
@@ -78,6 +81,20 @@ class MlKitFaceRelocator {
 
             val mouthBottom = primaryFace.getLandmark(FaceLandmark.MOUTH_BOTTOM)?.position
             val noseBase = primaryFace.getLandmark(FaceLandmark.NOSE_BASE)?.position
+
+            // Check if face bounding box clips close to or beyond crop boundaries
+            val clipsEdge = box.left <= cropW * 0.03f ||
+                box.top <= cropH * 0.03f ||
+                box.right >= cropW * 0.97f ||
+                box.bottom >= cropH * 0.97f
+
+            val faceCenterFrame = RegionGeometry.cropPointToFramePoint(plan, box.exactCenterX(), box.exactCenterY())
+            val facePose = FacePosePoint(
+                centerXNorm = (faceCenterFrame.x / frameW.toFloat()).coerceIn(0f, 1f),
+                centerYNorm = (faceCenterFrame.y / frameH.toFloat()).coerceIn(0f, 1f),
+                faceWidthNorm = ((box.width() / plan.scale) / frameW.toFloat()).coerceIn(0.03f, 1f),
+                timestampMs = timestampMs,
+            )
 
             // Center lower-face + adjacent bedding ROI around mouth/nose/chin when landmarks exist
             val anchorY = when {
@@ -121,6 +138,8 @@ class MlKitFaceRelocator {
                 mouthAndBeddingZoneInFrame = mouthRegionInFrame.toBoundingRect(aspect),
                 mouthAndBeddingRegionInFrame = mouthRegionInFrame,
                 confidence = 0.92f,
+                facePose = facePose,
+                faceInsideCalibratedZone = !clipsEdge,
             )
         } finally {
             crop.recycle()

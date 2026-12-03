@@ -16,10 +16,19 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.rtsp.RtspMediaSource
 import androidx.media3.ui.PlayerView
+import com.flight80.monitor.alerts.ActiveConditionRecord
 import com.flight80.monitor.alerts.AlertCategory
+import com.flight80.monitor.alerts.AlertClassification
+import com.flight80.monitor.alerts.AlertLifecycleState
 import com.flight80.monitor.alerts.AlertManager
+import com.flight80.monitor.alerts.AlertNotificationGroup
+import com.flight80.monitor.alerts.AlertSoundPreset
+import com.flight80.monitor.alerts.AlertThresholds
 import com.flight80.monitor.alerts.LocalTabletAlarmController
+import com.flight80.monitor.alerts.MonitoringFeatureSettings
+import com.flight80.monitor.alerts.NotificationSoundConfig
 import com.flight80.monitor.alerts.SharedAlertRecord
+import com.flight80.monitor.alerts.SustainedRuleSet
 import com.flight80.monitor.auth.DeviceRole
 import com.flight80.monitor.auth.FamilyPreferencesSnapshot
 import com.flight80.monitor.calibration.CalibrationConfig
@@ -30,9 +39,14 @@ import com.flight80.monitor.calibration.DisplayLayoutMode
 import com.flight80.monitor.calibration.NormalizedRect
 import com.flight80.monitor.calibration.NormalizedRegion
 import com.flight80.monitor.calibration.RegionGeometry
+import com.flight80.monitor.data.local.HistoryTimeRangePreset
+import com.flight80.monitor.data.local.SqliteVitalsHistoryRepository
+import com.flight80.monitor.data.local.VitalsSampleRecord
+import com.flight80.monitor.data.local.VitalsStatisticsCalculator
 import com.flight80.monitor.data.remote.FirebaseFamilyRepository
 import com.flight80.monitor.events.MonitoringEventLogger
 import com.flight80.monitor.events.MonitoringEventType
+import com.flight80.monitor.notifications.NotificationHelper
 import com.flight80.monitor.rtsp.CameraStream
 import com.flight80.monitor.rtsp.RtspConfig
 import com.flight80.monitor.rtsp.RtspErrorMapper
@@ -44,6 +58,7 @@ import com.flight80.monitor.vision.FrameCaptureHelper
 import com.flight80.monitor.vision.MonitoringPipelineCoordinator
 import com.flight80.monitor.vision.ocr.OcrValidationStatus
 import com.flight80.monitor.vision.tracking.TrackingStatus
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -53,6 +68,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class ConnectCameraViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -62,6 +78,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     private val eventLogger = MonitoringEventLogger()
 
     private val familyRepo = FirebaseFamilyRepository.getInstance(application)
+    private val vitalsHistoryRepo = SqliteVitalsHistoryRepository.getInstance(application)
     private val alertManager = AlertManager()
     private val localAlarmController = LocalTabletAlarmController(application)
 
@@ -77,7 +94,12 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
     private var hasEditedDraftCalibration = false
     private var lastTrackingWarningRecorded: String? = null
     private var latestFamilyPrefs = FamilyPreferencesSnapshot()
+    private var initializedFromPrefs = false
     private var lastValidOcrTimestampMs: Long = 0L
+    private var lastHistoryRecordedMs: Long = 0L
+    private var lastHistorySpo2: Int? = null
+    private var lastHistoryPulse: Int? = null
+    private var lastPersistedSnapshotSignature: String = ""
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -99,10 +121,13 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                 }
 
                 Player.STATE_READY -> {
+                    val now = System.currentTimeMillis()
+                    alertManager.resolveCondition(AlertManager.KEY_CAMERA_DISCONNECTED, now)
                     _uiState.update { state ->
                         state.copy(
                             status = ConnectionStatus.CONNECTED,
                             errorMessage = null,
+                            activeConditions = alertManager.activeConditionsSnapshot(),
                         )
                     }
                     evaluateMonitoringLoop()
@@ -125,6 +150,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                             category = AlertCategory.CAMERA_DISCONNECTED,
                             description = "Camera closed the active RTSP stream. Check camera power and Wi-Fi.",
                             nowMs = now,
+                            conditionKey = AlertManager.KEY_CAMERA_DISCONNECTED,
                         )
                     }
                     publishTabletHeartbeat("CAMERA_DISCONNECTED", "ENDED")
@@ -135,6 +161,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                             videoWidth = 0,
                             videoHeight = 0,
                             eventHistory = events,
+                            activeConditions = alertManager.activeConditionsSnapshot(),
                         )
                     }
                 }
@@ -145,16 +172,19 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
 
         override fun onRenderedFirstFrame() {
             hasRenderedFrameInSession = true
+            val now = System.currentTimeMillis()
+            alertManager.resolveCondition(AlertManager.KEY_CAMERA_DISCONNECTED, now)
             val events = eventLogger.record(
                 type = MonitoringEventType.CAMERA_STATUS,
                 message = "Connected to ${_uiState.value.selectedStream.label} (subtype=${_uiState.value.selectedStream.subtype}).",
-                timestampMs = System.currentTimeMillis(),
+                timestampMs = now,
             )
             _uiState.update { state ->
                 state.copy(
                     status = ConnectionStatus.CONNECTED,
                     errorMessage = null,
                     eventHistory = events,
+                    activeConditions = alertManager.activeConditionsSnapshot(),
                 )
             }
             evaluateMonitoringLoop()
@@ -189,6 +219,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                     category = AlertCategory.CAMERA_DISCONNECTED,
                     description = friendlyMessage,
                     nowMs = now,
+                    conditionKey = AlertManager.KEY_CAMERA_DISCONNECTED,
                 )
             }
             publishTabletHeartbeat("CAMERA_ERROR", "ERROR")
@@ -199,6 +230,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                     videoWidth = 0,
                     videoHeight = 0,
                     eventHistory = events,
+                    activeConditions = alertManager.activeConditionsSnapshot(),
                 )
             }
         }
@@ -212,7 +244,28 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             familyRepo.preferencesStore.preferencesFlow.collect { prefs ->
                 latestFamilyPrefs = prefs
-                _uiState.update { it.copy(pendingSyncCount = familyRepo.localQueue.pendingCount()) }
+                if (!initializedFromPrefs) {
+                    initializedFromPrefs = true
+                    NotificationHelper.ensureChannels(getApplication(), prefs.soundPreferences)
+                    if (prefs.sustainedSnapshots.isNotEmpty()) {
+                        alertManager.restoreSustainedSnapshots(prefs.sustainedSnapshots, System.currentTimeMillis())
+                    }
+                    viewModelScope.launch(Dispatchers.IO) {
+                        val cutoff = System.currentTimeMillis() - prefs.historyRetentionDays.toLong() * MS_PER_DAY
+                        vitalsHistoryRepo.pruneOlderThan(cutoff)
+                        refreshHistoryInternal()
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        pendingSyncCount = familyRepo.localQueue.pendingCount(),
+                        featureSettings = prefs.featureSettings,
+                        immediateThresholds = prefs.thresholds,
+                        sustainedRules = prefs.sustainedRules,
+                        soundPreferences = prefs.soundPreferences,
+                        historyRetentionDays = prefs.historyRetentionDays,
+                    )
+                }
             }
         }
 
@@ -220,15 +273,18 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
             combine(
                 localAlarmController.isAlarmActive,
                 localAlarmController.activeAlarmPriority,
-            ) { active, priority -> active to priority }
-                .collect { (active, priority) ->
-                    _uiState.update {
-                        it.copy(
-                            localAlarmActive = active,
-                            localAlarmPriority = priority,
-                        )
-                    }
+                localAlarmController.activeAlarmClassification,
+            ) { active, priority, classification ->
+                Triple(active, priority, classification)
+            }.collect { (active, priority, classification) ->
+                _uiState.update {
+                    it.copy(
+                        localAlarmActive = active,
+                        localAlarmPriority = priority,
+                        localAlarmClassification = classification,
+                    )
                 }
+            }
         }
 
         viewModelScope.launch {
@@ -255,7 +311,12 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
             state.copy(
                 activeTab = tab,
                 calibrationSavedBanner = false,
+                settingsSavedBanner = null,
+                settingsErrorBanner = null,
             )
+        }
+        if (tab == MonitorTab.TRENDS) {
+            refreshHistory()
         }
         evaluateMonitoringLoop()
     }
@@ -427,6 +488,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
 
         viewModelScope.launch {
             calibrationStore.save(draft)
+            alertManager.resolveCondition(AlertManager.KEY_CALIBRATION_INVALID, System.currentTimeMillis())
             val events = eventLogger.record(
                 type = MonitoringEventType.CAMERA_STATUS,
                 message = "Camera calibration saved locally (${draft.displayLayoutMode.label} layout).",
@@ -440,6 +502,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                     calibrationValidationError = null,
                     activeFluidAlertMessage = null,
                     eventHistory = events,
+                    activeConditions = alertManager.activeConditionsSnapshot(),
                 )
             }
         }
@@ -485,13 +548,249 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         _uiState.update { it.copy(showOverlayOnDashboard = !it.showOverlayOnDashboard) }
     }
 
+    fun openConditionDetails(condition: ActiveConditionRecord) {
+        _uiState.update { it.copy(selectedConditionDetails = condition) }
+    }
+
+    fun closeConditionDetails() {
+        _uiState.update { it.copy(selectedConditionDetails = null) }
+    }
+
+    fun acknowledgeConditionLocally(conditionKey: String) {
+        alertManager.acknowledgeConditionLocally(conditionKey)
+        val refreshed = alertManager.activeConditionsSnapshot()
+        _uiState.update { state ->
+            state.copy(
+                activeConditions = refreshed,
+                selectedConditionDetails = state.selectedConditionDetails?.let { sel ->
+                    refreshed.firstOrNull { it.conditionKey == sel.conditionKey } ?: sel
+                },
+            )
+        }
+    }
+
+    fun dismissConditionBanner(conditionKey: String) {
+        alertManager.dismissBannerLocally(conditionKey)
+        val refreshed = alertManager.activeConditionsSnapshot()
+        _uiState.update { state ->
+            state.copy(
+                activeConditions = refreshed,
+                activeFluidAlertMessage = if (conditionKey == AlertManager.KEY_VISUAL_FLUID) {
+                    null
+                } else {
+                    state.activeFluidAlertMessage
+                },
+            )
+        }
+    }
+
     fun acknowledgeFluidAlert() {
         val updatedEvents = eventLogger.acknowledgeFluidAlerts()
+        alertManager.acknowledgeConditionLocally(AlertManager.KEY_VISUAL_FLUID)
+        alertManager.dismissBannerLocally(AlertManager.KEY_VISUAL_FLUID)
         _uiState.update { state ->
             state.copy(
                 activeFluidAlertMessage = null,
                 eventHistory = updatedEvents,
+                activeConditions = alertManager.activeConditionsSnapshot(),
             )
+        }
+    }
+
+    // --- Independent feature toggles, rules & notification sound actions ---
+
+    fun updateFeatureSettings(transform: (MonitoringFeatureSettings) -> MonitoringFeatureSettings) {
+        val next = transform(latestFamilyPrefs.featureSettings)
+        val now = System.currentTimeMillis()
+        if (!next.spo2MeasurementEnabled || !next.spo2AlertsEnabled) {
+            alertManager.resolveCondition(AlertManager.KEY_SPO2_IMMEDIATE, now)
+            alertManager.resolveCondition(AlertManager.KEY_SPO2_SUSTAINED, now)
+        }
+        if (!next.pulseMeasurementEnabled || !next.pulseAlertsEnabled) {
+            alertManager.resolveCondition(AlertManager.KEY_PULSE_IMMEDIATE, now)
+            alertManager.resolveCondition(AlertManager.KEY_PULSE_SUSTAINED, now)
+        }
+        if (!next.babyVisualMovementEnabled || !next.babyMovementNotificationsEnabled) {
+            alertManager.resolveCondition(AlertManager.KEY_BABY_MOVEMENT, now)
+        }
+        if (!next.experimentalFluidDetectionEnabled) {
+            alertManager.resolveCondition(AlertManager.KEY_VISUAL_FLUID, now)
+        }
+        if (!next.technicalNotificationsEnabled) {
+            alertManager.resolveCondition(AlertManager.KEY_OXIMETER_UNAVAILABLE, now)
+        }
+
+        viewModelScope.launch {
+            familyRepo.preferencesStore.saveFeatureSettings(next)
+            _uiState.update {
+                it.copy(
+                    featureSettings = next,
+                    activeConditions = alertManager.activeConditionsSnapshot(),
+                    settingsSavedBanner = "Feature settings updated locally (calibration and history preserved).",
+                    settingsErrorBanner = null,
+                )
+            }
+        }
+    }
+
+    fun saveImmediateThresholds(thresholds: AlertThresholds) {
+        thresholds.validate()?.let { err ->
+            _uiState.update { it.copy(settingsErrorBanner = err, settingsSavedBanner = null) }
+            return
+        }
+        viewModelScope.launch {
+            familyRepo.preferencesStore.saveThresholds(thresholds)
+            _uiState.update {
+                it.copy(
+                    immediateThresholds = thresholds,
+                    settingsSavedBanner = "Saved clinician-instructed immediate thresholds locally.",
+                    settingsErrorBanner = null,
+                )
+            }
+        }
+    }
+
+    fun saveSustainedRules(rules: SustainedRuleSet) {
+        rules.validate()?.let { err ->
+            _uiState.update { it.copy(settingsErrorBanner = err, settingsSavedBanner = null) }
+            return
+        }
+        viewModelScope.launch {
+            familyRepo.preferencesStore.saveSustainedRules(rules)
+            _uiState.update {
+                it.copy(
+                    sustainedRules = rules,
+                    settingsSavedBanner = "Saved sustained duration alert rules locally.",
+                    settingsErrorBanner = null,
+                )
+            }
+        }
+    }
+
+    fun updateSoundConfig(group: AlertNotificationGroup, config: NotificationSoundConfig) {
+        val nextSoundPrefs = latestFamilyPrefs.soundPreferences.updated(group, config)
+        NotificationHelper.ensureChannels(getApplication(), nextSoundPrefs)
+        viewModelScope.launch {
+            familyRepo.preferencesStore.saveSoundPreferences(nextSoundPrefs)
+            _uiState.update {
+                it.copy(
+                    soundPreferences = nextSoundPrefs,
+                    settingsSavedBanner = "Updated sound & channel configuration for ${group.label}.",
+                    settingsErrorBanner = null,
+                )
+            }
+        }
+    }
+
+    fun previewSound(preset: AlertSoundPreset, vibrationEnabled: Boolean) {
+        localAlarmController.previewSound(preset, vibrationEnabled)
+    }
+
+    fun openSystemChannelSettings(group: AlertNotificationGroup) {
+        NotificationHelper.openChannelSettings(
+            context = getApplication(),
+            group = group,
+            soundPreferences = latestFamilyPrefs.soundPreferences,
+        )
+    }
+
+    fun clearSettingsFeedback() {
+        _uiState.update { it.copy(settingsSavedBanner = null, settingsErrorBanner = null) }
+    }
+
+    // --- Trends & History actions ---
+
+    fun selectHistoryPreset(preset: HistoryTimeRangePreset) {
+        _uiState.update { it.copy(selectedHistoryPreset = preset) }
+        refreshHistory()
+    }
+
+    fun setCustomHistoryRange(startMs: Long, endMs: Long) {
+        _uiState.update {
+            it.copy(
+                selectedHistoryPreset = HistoryTimeRangePreset.CUSTOM,
+                customRangeStartMs = minOf(startMs, endMs),
+                customRangeEndMs = maxOf(startMs, endMs),
+            )
+        }
+        refreshHistory()
+    }
+
+    fun refreshHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            refreshHistoryInternal()
+        }
+    }
+
+    private fun refreshHistoryInternal() {
+        val state = _uiState.value
+        val now = System.currentTimeMillis()
+        val preset = state.selectedHistoryPreset
+        val rangeEnd = if (preset == HistoryTimeRangePreset.CUSTOM) {
+            state.customRangeEndMs ?: now
+        } else {
+            now
+        }
+        val rangeStart = if (preset == HistoryTimeRangePreset.CUSTOM) {
+            state.customRangeStartMs ?: (rangeEnd - HistoryTimeRangePreset.SIX_HOURS.durationMs!!)
+        } else {
+            now - (preset.durationMs ?: HistoryTimeRangePreset.SIX_HOURS.durationMs!!)
+        }
+
+        val samples = vitalsHistoryRepo.queryRange(rangeStart, rangeEnd, maxSamples = 3500)
+        val totalCount = vitalsHistoryRepo.totalCount()
+        val prefs = latestFamilyPrefs
+        val spo2Limit = prefs.thresholds.spo2WarningBelow
+            ?: prefs.thresholds.spo2HighPriorityBelow
+            ?: prefs.thresholds.spo2VeryHighPriorityBelow
+            ?: prefs.sustainedRules.spo2Rule.takeIf { it.enabled }?.thresholdValue
+
+        val stats = VitalsStatisticsCalculator.compute(
+            samples = samples,
+            rangeStartMs = rangeStart,
+            rangeEndMs = rangeEnd,
+            spo2BelowLimit = spo2Limit,
+            pulseLowBelowLimit = prefs.thresholds.pulseLowBelow,
+            pulseHighAboveLimit = prefs.thresholds.pulseHighAbove,
+        )
+        _uiState.update {
+            it.copy(
+                historyStats = stats,
+                totalStoredSamplesCount = totalCount,
+            )
+        }
+    }
+
+    fun updateHistoryRetentionDays(days: Int) {
+        val clamped = days.coerceIn(1, 90)
+        viewModelScope.launch {
+            familyRepo.preferencesStore.saveHistoryRetentionDays(clamped)
+            withContext(Dispatchers.IO) {
+                val cutoff = System.currentTimeMillis() - clamped.toLong() * MS_PER_DAY
+                vitalsHistoryRepo.pruneOlderThan(cutoff)
+                refreshHistoryInternal()
+            }
+            _uiState.update {
+                it.copy(
+                    historyRetentionDays = clamped,
+                    settingsSavedBanner = "History retention updated to $clamped days.",
+                )
+            }
+        }
+    }
+
+    fun pruneOldHistoryNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cutoff = System.currentTimeMillis() - latestFamilyPrefs.historyRetentionDays.toLong() * MS_PER_DAY
+            vitalsHistoryRepo.pruneOlderThan(cutoff)
+            refreshHistoryInternal()
+        }
+    }
+
+    fun clearHistoryNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            vitalsHistoryRepo.clearAll()
+            refreshHistoryInternal()
         }
     }
 
@@ -661,16 +960,44 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                 if (frame != null) {
                     val now = System.currentTimeMillis()
                     try {
-                        val update = pipelineCoordinator.processFrame(frame, now)
+                        val prefs = latestFamilyPrefs
+                        val features = prefs.featureSettings
+                        val update = pipelineCoordinator.processFrame(frame, now, features)
 
-                        if (update.ocr.spo2.validationStatus == OcrValidationStatus.VALIDATED ||
+                        val spo2ValidNow = features.spo2MeasurementEnabled &&
+                            update.ocr.spo2.validationStatus == OcrValidationStatus.VALIDATED
+                        val pulseValidNow = features.pulseMeasurementEnabled &&
                             update.ocr.pulse.validationStatus == OcrValidationStatus.VALIDATED
-                        ) {
+
+                        if (spo2ValidNow || pulseValidNow) {
                             lastValidOcrTimestampMs = now
+                            val spo2Val = if (spo2ValidNow) update.ocr.spo2.validatedValue else null
+                            val pulseVal = if (pulseValidNow) update.ocr.pulse.validatedValue else null
+                            val changedValue = (spo2Val != lastHistorySpo2) || (pulseVal != lastHistoryPulse)
+                            if (now - lastHistoryRecordedMs >= HISTORY_SAMPLE_INTERVAL_MS || changedValue) {
+                                lastHistoryRecordedMs = now
+                                lastHistorySpo2 = spo2Val
+                                lastHistoryPulse = pulseVal
+                                val avgConfidence = (update.tracking.oximeter.confidence).coerceIn(0f, 1f)
+                                val sample = VitalsSampleRecord(
+                                    timestampEpochMs = now,
+                                    spo2 = spo2Val,
+                                    pulse = pulseVal,
+                                    spo2Status = update.ocr.spo2.validationStatus,
+                                    pulseStatus = update.ocr.pulse.validationStatus,
+                                    confidence = avgConfidence,
+                                )
+                                viewModelScope.launch(Dispatchers.IO) {
+                                    vitalsHistoryRepo.recordSample(sample)
+                                }
+                            }
                         }
 
                         var updatedEvents = eventLogger.snapshot()
-                        if (update.fluidResult.possibleFluidDetected && update.fluidResult.noticeText != null) {
+                        if (features.experimentalFluidDetectionEnabled &&
+                            update.fluidResult.possibleFluidDetected &&
+                            update.fluidResult.noticeText != null
+                        ) {
                             updatedEvents = eventLogger.record(
                                 type = MonitoringEventType.POSSIBLE_FLUID,
                                 message = update.fluidResult.noticeText,
@@ -695,7 +1022,6 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                             lastTrackingWarningRecorded = null
                         }
 
-                        val prefs = latestFamilyPrefs
                         val evalResult = alertManager.evaluateOcrAndFluid(
                             familyId = prefs.activeFamilyId.ifBlank { "local-only" },
                             deviceId = prefs.deviceId.ifBlank { "local-tablet" },
@@ -706,21 +1032,52 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
                             thresholds = prefs.thresholds,
                             nowEpochMs = now,
                             lastValidOcrTimestampMs = lastValidOcrTimestampMs,
+                            featureSettings = features,
+                            sustainedRules = prefs.sustainedRules,
+                            movementObservation = update.babyMovement,
                         )
-                        handleGeneratedAlerts(evalResult.generatedAlerts, evalResult.highestPriority)
+
+                        handleEvaluationSideEffects(evalResult)
+
+                        // Persist sustained condition timers cleanly across restarts if state changed
+                        val snapshots = alertManager.exportSustainedSnapshots()
+                        val snapshotSig = snapshots.joinToString("||") { it.encode() }
+                        if (snapshotSig != lastPersistedSnapshotSignature) {
+                            lastPersistedSnapshotSignature = snapshotSig
+                            viewModelScope.launch(Dispatchers.IO) {
+                                familyRepo.preferencesStore.saveSustainedSnapshots(snapshots)
+                            }
+                        }
 
                         if (loopCounter % 70L == 0L) {
                             publishTabletHeartbeat("MONITORING_ACTIVE", "CONNECTED")
                         }
+                        if (loopCounter % 15L == 0L && _uiState.value.activeTab == MonitorTab.TRENDS) {
+                            refreshHistory()
+                        }
+
+                        val activeFluidNotice = evalResult.activeConditions
+                            .firstOrNull {
+                                it.conditionKey == AlertManager.KEY_VISUAL_FLUID &&
+                                    it.lifecycleState == AlertLifecycleState.ACTIVE
+                            }
+                            ?.title
 
                         _uiState.update { current ->
                             current.copy(
                                 tracking = update.tracking,
                                 ocr = update.ocr,
-                                fluidMonitoringBaselineReady = update.fluidResult.isBaselineReady,
-                                activeFluidAlertMessage = update.fluidResult.noticeText ?: current.activeFluidAlertMessage,
+                                babyMovement = update.babyMovement,
+                                fluidMonitoringBaselineReady = features.experimentalFluidDetectionEnabled &&
+                                    update.fluidResult.isBaselineReady,
+                                activeFluidAlertMessage = activeFluidNotice,
                                 eventHistory = updatedEvents,
                                 pendingSyncCount = familyRepo.localQueue.pendingCount(),
+                                sustainedSpo2Evaluation = evalResult.sustainedSpo2Evaluation,
+                                sustainedPulseEvaluation = evalResult.sustainedPulseEvaluation,
+                                activeConditions = evalResult.activeConditions,
+                                recentResolvedConditions = evalResult.recentResolvedConditions,
+                                lastValidOcrTimestampMs = lastValidOcrTimestampMs,
                             )
                         }
                     } catch (err: Exception) {
@@ -736,23 +1093,41 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    private fun handleGeneratedAlerts(
-        alerts: List<SharedAlertRecord>,
-        highestPriority: com.flight80.monitor.alerts.AlertPriority?,
-    ) {
-        if (alerts.isEmpty()) return
+    private fun handleEvaluationSideEffects(evalResult: AlertManager.EvaluationResult) {
         val prefs = latestFamilyPrefs
 
-        // Local tablet alarm always operates independently of internet or Firebase pairing
-        if (highestPriority != null) {
+        // 1. Trigger local alarm sound for alarmTriggers using group-specific sound presets.
+        // Prioritize physiological/visual triggers over technical notices.
+        val triggerToPlay = evalResult.alarmTriggers
+            .sortedWith(
+                compareByDescending<ActiveConditionRecord> {
+                    if (it.classification == AlertClassification.PHYSIOLOGICAL) 2
+                    else if (it.classification == AlertClassification.VISUAL_OBSERVATION) 1
+                    else 0
+                }.thenByDescending { it.priority.rank },
+            )
+            .firstOrNull()
+
+        if (triggerToPlay != null) {
+            val soundConfig = prefs.soundPreferences.forGroup(triggerToPlay.soundGroup)
+            val allowMasterSound = prefs.thresholds.soundEnabled
+            val allowMasterVib = prefs.thresholds.vibrationEnabled
             localAlarmController.triggerAlarm(
-                priority = highestPriority,
-                soundEnabled = prefs.thresholds.soundEnabled,
-                vibrationEnabled = prefs.thresholds.vibrationEnabled,
+                priority = triggerToPlay.priority,
+                soundEnabled = allowMasterSound && soundConfig.soundPreset != AlertSoundPreset.SILENT,
+                vibrationEnabled = allowMasterVib && soundConfig.vibrationEnabled,
+                classification = triggerToPlay.classification,
+                soundPreset = soundConfig.soundPreset,
             )
         }
 
-        // Persist and schedule cloud/push sync only when configured as Monitoring Tablet in a family
+        // 2. Enqueue new unique alert records for cloud/family push when Monitoring Tablet is paired
+        enqueueAlertsForFamilySync(evalResult.generatedAlerts)
+    }
+
+    private fun enqueueAlertsForFamilySync(alerts: List<SharedAlertRecord>) {
+        if (alerts.isEmpty()) return
+        val prefs = latestFamilyPrefs
         val canSyncToFamily = prefs.deviceRole == DeviceRole.MONITOR_TABLET &&
             prefs.activeFamilyId.isNotBlank() &&
             familyRepo.currentSessionOrNull() != null
@@ -774,8 +1149,10 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
         category: AlertCategory,
         description: String,
         nowMs: Long,
+        conditionKey: String = "tech_${category.name.lowercase()}",
     ) {
         val prefs = latestFamilyPrefs
+        if (!prefs.featureSettings.technicalNotificationsEnabled) return
         val record = alertManager.recordSystemAlert(
             category = category,
             description = description,
@@ -783,9 +1160,27 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
             deviceId = prefs.deviceId.ifBlank { "local-tablet" },
             deviceOwnerUid = familyRepo.currentSessionOrNull()?.uid ?: "local-user",
             nowEpochMs = nowMs,
+            technicalAudible = prefs.featureSettings.technicalNotificationsAudible,
+            conditionKey = conditionKey,
         ) ?: return
-        handleGeneratedAlerts(listOf(record), record.priority)
-        _uiState.update { it.copy(pendingSyncCount = familyRepo.localQueue.pendingCount()) }
+
+        if (prefs.featureSettings.technicalNotificationsAudible) {
+            val cfg = prefs.soundPreferences.forGroup(AlertNotificationGroup.TECHNICAL)
+            localAlarmController.triggerAlarm(
+                priority = record.priority,
+                soundEnabled = prefs.thresholds.soundEnabled && cfg.soundPreset != AlertSoundPreset.SILENT,
+                vibrationEnabled = prefs.thresholds.vibrationEnabled && cfg.vibrationEnabled,
+                classification = AlertClassification.TECHNICAL,
+                soundPreset = cfg.soundPreset,
+            )
+        }
+        enqueueAlertsForFamilySync(listOf(record))
+        _uiState.update {
+            it.copy(
+                pendingSyncCount = familyRepo.localQueue.pendingCount(),
+                activeConditions = alertManager.activeConditionsSnapshot(),
+            )
+        }
     }
 
     private fun publishTabletHeartbeat(monitoringStatus: String, cameraState: String) {
@@ -856,5 +1251,7 @@ class ConnectCameraViewModel(application: Application) : AndroidViewModel(applic
 
     companion object {
         private const val MONITOR_POLL_INTERVAL_MS = 850L
+        private const val HISTORY_SAMPLE_INTERVAL_MS = 2_000L
+        private const val MS_PER_DAY = 24L * 60L * 60L * 1000L
     }
 }

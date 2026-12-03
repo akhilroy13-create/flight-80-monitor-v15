@@ -171,4 +171,36 @@ class CalibrationPersistenceTest {
         assertEquals(vertical.spo2, custom.spo2)
         assertEquals(vertical.oximeter, custom.oximeter)
     }
+
+    @Test
+    fun firstRunDefaultCalibrationUsesHorizontalLayoutWithSpo2LeftAndPulseRight() = runBlocking {
+        val store = InMemoryCalibrationStore()
+        val firstRun = store.calibrationFlow.first()
+
+        assertFalse(firstRun.isCalibrated)
+        assertEquals(DisplayLayoutMode.HORIZONTAL, firstRun.displayLayoutMode)
+        assertTrue(firstRun.spo2.centerX < firstRun.pulse.centerX)
+        assertEquals(firstRun.spo2.centerY, firstRun.pulse.centerY, 0.001f)
+        assertEquals(firstRun.oximeter.rotationDegrees, firstRun.spo2.rotationDegrees, 0.001f)
+        assertEquals(firstRun.oximeter.rotationDegrees, firstRun.pulse.rotationDegrees, 0.001f)
+
+        val decodedBlank = CalibrationCodec.decode(null)
+        assertEquals(DisplayLayoutMode.HORIZONTAL, decodedBlank.displayLayoutMode)
+        assertTrue(decodedBlank.spo2.centerX < decodedBlank.pulse.centerX)
+    }
+
+    @Test
+    fun explicitlySavedVerticalAndCustomV2ConfigurationsArePreservedWithoutForcingHorizontal() = runBlocking {
+        val store = InMemoryCalibrationStore()
+        val savedVertical = CalibrationConfig(isCalibrated = true, updatedAtEpochMs = 55_000L)
+            .withLayoutOrientation(DisplayLayoutMode.VERTICAL)
+
+        store.save(savedVertical)
+        val restoredVertical = store.calibrationFlow.first()
+
+        assertEquals(DisplayLayoutMode.VERTICAL, restoredVertical.displayLayoutMode)
+        assertTrue(restoredVertical.spo2.centerY < restoredVertical.pulse.centerY)
+        assertEquals(savedVertical.spo2.centerX, restoredVertical.spo2.centerX, 0.001f)
+        assertEquals(savedVertical.pulse.centerY, restoredVertical.pulse.centerY, 0.001f)
+    }
 }

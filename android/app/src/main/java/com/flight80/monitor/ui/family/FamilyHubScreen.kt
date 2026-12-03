@@ -343,68 +343,13 @@ private fun FamilyAlertsContent(
         )
     }
 
-    // Tablet Heartbeat & Sync Card
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
-        border = BorderStroke(1.dp, Flight80Colors.Border),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val dotColor = when (uiState.monitorHealth.health) {
-                        MonitoringDeviceHealth.ACTIVE -> Flight80Colors.Connected
-                        MonitoringDeviceHealth.POTENTIALLY_STALE -> Flight80Colors.Connecting
-                        MonitoringDeviceHealth.OFFLINE -> Flight80Colors.Error
-                        MonitoringDeviceHealth.UNPAIRED -> Flight80Colors.TextMuted
-                    }
-                    Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
-                    Text(
-                        text = "Tablet: ${uiState.monitorHealth.health.label}",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Flight80Colors.TextPrimary,
-                    )
-                }
-                OutlinedButton(onClick = viewModel::triggerSyncNow) {
-                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Sync (${uiState.pendingSyncCount})")
-                }
-            }
-            Text(
-                text = uiState.monitorHealth.detail,
-                style = MaterialTheme.typography.bodySmall,
-                color = Flight80Colors.TextMuted,
-            )
-
-            if (uiState.members.isNotEmpty() || uiState.devices.isNotEmpty()) {
-                HorizontalDivider(color = Flight80Colors.Border)
-                Text(
-                    text = "Members (${uiState.members.size}): " +
-                        uiState.members.joinToString { "${it.displayName} (${it.role.label})" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Flight80Colors.TextMuted,
-                )
-                Text(
-                    text = "Devices (${uiState.devices.size}): " +
-                        uiState.devices.joinToString { "${it.deviceName} [${it.deviceRole.label}]" },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Flight80Colors.TextMuted,
-                )
-            }
-        }
-    }
+    // Guided Live Family Status Board (Parent 1, Parent 2, Primary Monitoring Tablet, Heartbeat, Camera, OCR)
+    LiveFamilyStatusBoard(
+        uiState = uiState,
+        onOpenPairing = { viewModel.selectSubTab(FamilySubTab.PAIRING) },
+        onOpenFamilySettings = { viewModel.selectSubTab(FamilySubTab.SETTINGS) },
+        onTriggerSync = viewModel::triggerSyncNow,
+    )
 
     if (uiState.authBlockedCount > 0) {
         StatusBanner(
@@ -480,13 +425,26 @@ private fun AlertRowItem(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "${alert.priority.label.uppercase()} • ${alert.title}",
+                text = "${alert.classification.label} • ${alert.priority.label.uppercase()} • ${alert.title}",
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = prioColor,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 text = timestampLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = Flight80Colors.TextMuted,
+            )
+        }
+        val metricLine = listOfNotNull(
+            alert.metricName?.let { "Metric: $it" },
+            alert.observedValueText?.let { "Observed: $it" },
+            alert.thresholdText?.let { "Limit: $it" },
+            if (alert.durationSeconds > 0) "Duration: ${alert.durationSeconds}s" else null,
+        ).joinToString(" • ")
+        if (metricLine.isNotEmpty()) {
+            Text(
+                text = metricLine,
                 style = MaterialTheme.typography.labelMedium,
                 color = Flight80Colors.TextMuted,
             )
@@ -717,6 +675,11 @@ private fun FamilyPairingContent(
     uiState.pairingMessage?.let { msg ->
         StatusBanner(text = msg, isError = uiState.pairingIsError)
     }
+
+    FamilySetupWizardCard(
+        uiState = uiState,
+        onOpenRelaySettings = { viewModel.selectSubTab(FamilySubTab.SETTINGS) },
+    )
 
     // Device role & name selector shared across pairing actions
     Card(
@@ -1132,6 +1095,232 @@ private fun FamilySettingsContent(
             uiState.relayTestMessage?.let {
                 Text(text = it, style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveFamilyStatusBoard(
+    uiState: FamilyUiState,
+    onOpenPairing: () -> Unit,
+    onOpenFamilySettings: () -> Unit,
+    onTriggerSync: () -> Unit,
+) {
+    val timeFmt = remember { SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()) }
+    val parentMembers = uiState.members.filter { it.role == UserRole.PARENT }
+    val monitorTablet = uiState.devices.firstOrNull { it.deviceRole == DeviceRole.MONITOR_TABLET && it.active }
+    val hb = uiState.monitorHeartbeat
+
+    val nextAction = when {
+        uiState.prefs.activeFamilyId.isBlank() ->
+            "Step 1/4: Create a family as Parent 1 or redeem an invite code in the Pairing tab."
+        uiState.prefs.relayUrl.isBlank() ->
+            "Step 2: Set your Apps Script Relay HTTPS URL in Family Settings before pairing the monitoring tablet."
+        monitorTablet == null ->
+            "Step 2: On the nursery tablet (signed in as an authorized parent), choose 'Primary Monitoring Tablet' and pair it."
+        parentMembers.size < 2 ->
+            "Steps 3–4: Generate a single-use invite code in Pairing and redeem it on Parent 2's phone."
+        else ->
+            "Setup complete: Both parents & primary monitoring tablet are paired and synced."
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
+        border = BorderStroke(1.dp, Flight80Colors.Border),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val dotColor = when (uiState.monitorHealth.health) {
+                        MonitoringDeviceHealth.ACTIVE -> Flight80Colors.Connected
+                        MonitoringDeviceHealth.POTENTIALLY_STALE -> Flight80Colors.Connecting
+                        MonitoringDeviceHealth.OFFLINE -> Flight80Colors.Error
+                        MonitoringDeviceHealth.UNPAIRED -> Flight80Colors.TextMuted
+                    }
+                    Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                    Text(
+                        text = "Live Family Status • ${uiState.monitorHealth.health.label}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Flight80Colors.TextPrimary,
+                    )
+                }
+                OutlinedButton(onClick = onTriggerSync) {
+                    Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Sync (${uiState.pendingSyncCount})")
+                }
+            }
+
+            Text(text = uiState.monitorHealth.detail, style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextMuted)
+
+            HorizontalDivider(color = Flight80Colors.Border)
+
+            val p1Label = parentMembers.getOrNull(0)?.let { "${it.displayName} (Joined)" } ?: "Not joined yet"
+            val p2Label = parentMembers.getOrNull(1)?.let { "${it.displayName} (Joined)" } ?: "Waiting for invite"
+            Text("Parent 1: $p1Label • Parent 2: $p2Label", style = MaterialTheme.typography.bodySmall, color = Flight80Colors.TextPrimary)
+            Text(
+                text = "Primary Monitoring Tablet: " + (monitorTablet?.deviceName ?: "Not paired yet"),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (monitorTablet != null) Flight80Colors.Connected else Flight80Colors.Connecting,
+            )
+
+            val hbText = hb?.lastSeenEpochMs?.takeIf { it > 0L }?.let { timeFmt.format(Date(it)) } ?: "Never"
+            val camText = hb?.cameraConnectionState?.ifBlank { "Unknown" } ?: "Unknown"
+            val ocrText = hb?.lastValidOcrTimestampMs?.takeIf { it > 0L }?.let { timeFmt.format(Date(it)) } ?: "No valid OCR yet"
+            Text(
+                text = "Last Heartbeat: $hbText • Camera: $camText",
+                style = MaterialTheme.typography.labelMedium,
+                color = Flight80Colors.TextMuted,
+            )
+            Text(
+                text = "Last Valid OCR Timestamp: $ocrText",
+                style = MaterialTheme.typography.labelMedium,
+                color = Flight80Colors.TextMuted,
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(8.dp),
+                color = Flight80Colors.SurfaceElevated,
+                border = BorderStroke(1.dp, Flight80Colors.Border),
+            ) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = nextAction,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Flight80Colors.TextPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (uiState.prefs.relayUrl.isBlank()) {
+                        TextButton(onClick = onOpenFamilySettings) { Text("Relay") }
+                    } else if (monitorTablet == null || parentMembers.size < 2) {
+                        TextButton(onClick = onOpenPairing) { Text("Setup") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FamilySetupWizardCard(
+    uiState: FamilyUiState,
+    onOpenRelaySettings: () -> Unit,
+) {
+    val hasFamily = uiState.prefs.activeFamilyId.isNotBlank()
+    val hasRelay = uiState.prefs.relayUrl.isNotBlank()
+    val hasTablet = uiState.devices.any { it.deviceRole == DeviceRole.MONITOR_TABLET && it.active }
+    val parentCount = uiState.members.count { it.role == UserRole.PARENT }
+    val hasSecondParent = parentCount >= 2
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Flight80Colors.Surface),
+        border = BorderStroke(1.dp, Flight80Colors.Border),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "5-Step Family Setup Guide (1 Tablet + 2 Parents)",
+                style = MaterialTheme.typography.titleMedium,
+                color = Flight80Colors.TextPrimary,
+            )
+            WizardStepRow(
+                step = 1,
+                title = "Create Family Group (Parent 1)",
+                done = hasFamily,
+                detail = if (hasFamily) "Family '${uiState.prefs.activeFamilyName}' active" else "Sign in as Parent 1 and create a family below.",
+            )
+            WizardStepRow(
+                step = 2,
+                title = "Pair Primary Monitoring Tablet",
+                done = hasTablet,
+                detail = if (!hasRelay) {
+                    "Configure Apps Script Relay URL first (required for secure single-tablet registration)."
+                } else if (hasTablet) {
+                    "Primary tablet paired"
+                } else {
+                    "Run on a real nursery tablet signed in as a parent, choose Primary Monitoring Tablet, and pair."
+                },
+            )
+            if (!hasRelay) {
+                OutlinedButton(onClick = onOpenRelaySettings, modifier = Modifier.fillMaxWidth()) {
+                    Text("Configure Apps Script Relay URL First")
+                }
+            }
+            WizardStepRow(
+                step = 3,
+                title = "Generate Single-Use Invite (Parent 2)",
+                done = uiState.generatedInvite != null || hasSecondParent,
+                detail = if (hasSecondParent) "Completed" else "Parent 1 generates a 15-minute single-use code below.",
+            )
+            WizardStepRow(
+                step = 4,
+                title = "Parent 2 Joins via Invite Code",
+                done = hasSecondParent,
+                detail = "$parentCount / 2 authorized parents joined.",
+            )
+            WizardStepRow(
+                step = 5,
+                title = "Live Sync & Shared Family Acknowledgements",
+                done = hasFamily && hasTablet && hasSecondParent,
+                detail = "Alerts queue offline in SQLite, sync to RTDB, push to Parent phones, and keep tablet alarms independent.",
+            )
+        }
+    }
+}
+
+@Composable
+private fun WizardStepRow(
+    step: Int,
+    title: String,
+    done: Boolean,
+    detail: String,
+) {
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Surface(
+            shape = CircleShape,
+            color = if (done) Flight80Colors.Connected.copy(alpha = 0.2f) else Flight80Colors.SurfaceElevated,
+            border = BorderStroke(1.dp, if (done) Flight80Colors.Connected else Flight80Colors.Border),
+            modifier = Modifier.size(24.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = if (done) "✓" else step.toString(),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = if (done) Flight80Colors.Connected else Flight80Colors.TextMuted,
+                )
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (done) Flight80Colors.Connected else Flight80Colors.TextPrimary,
+            )
+            Text(text = detail, style = MaterialTheme.typography.labelMedium, color = Flight80Colors.TextMuted)
         }
     }
 }
